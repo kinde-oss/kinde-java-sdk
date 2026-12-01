@@ -39,15 +39,15 @@ class KindeAgentClientTest {
                         .resourceUrl(RESOURCE)
                         .clientMetadataUrl("https://agent.example.com/oauth/client.json")
                         .redirectUri("https://agent.example.com/oauth/callback")
-                        .scopes(List.of("openid", "profile"))
+                        .scopes(List.of("openid profile"))
                         .build(),
                 httpClient,
                 new InMemoryKindeAgentStore());
 
-        KindeAgentAuthorizationRequest request = client.beginAuthorization();
+        KindeAgentAuthorizationRequest request = client.beginAuthorization(List.of("email openid"));
 
         assertTrue(request.authorizationUrl().contains("client_id=https%3A%2F%2Fagent.example.com"));
-        assertTrue(request.authorizationUrl().contains("scope=profile"));
+        assertTrue(request.authorizationUrl().contains("scope=profile+email"));
         assertFalse(request.authorizationUrl().contains("openid"));
         assertFalse(requests.stream().anyMatch(http -> http.uri().getPath().endsWith("/register")));
         assertTrue(request.authorizationUrl().contains("code_challenge_method=S256"));
@@ -87,13 +87,115 @@ class KindeAgentClientTest {
         assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString(
                         "dcr-client:agent-secret".getBytes(StandardCharsets.UTF_8)),
                 tokenRequest.headers().firstValue("Authorization").orElseThrow());
-        assertTrue(body.contains("code_verifier="));
+        String verifier = formParameter(body, "code_verifier");
+        String challenge = formParameter(URI.create(authorization.authorizationUrl()).getRawQuery(), "code_challenge");
+        assertEquals(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII))),
+                challenge);
         assertFalse(body.contains("openid"));
 
         KindeAgentToken refreshed = client.refresh();
 
         assertEquals("refreshed-access-token", refreshed.accessToken());
         assertEquals("refresh-token", refreshed.refreshToken());
+    }
+
+    @Test
+    void enforcesIssuerPolicyBeforeTokenExchange() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        KindeAgentClient client = dcrClient(mockClient(requests, false), new InMemoryKindeAgentStore());
+        var state = client.beginAuthorization().state();
+        assertThrows(IllegalArgumentException.class, () -> client.completeAuthorization(
+                "fixture-code", state, "https://other.example.com"));
+        assertFalse(requests.stream().anyMatch(http -> http.uri().getPath().endsWith("/token")));
+
+        var next = client.beginAuthorization().state();
+        assertEquals("access-token", client.completeAuthorization("fixture-code", next, ISSUER).accessToken());
+    }
+
+    @Test
+    void readsPreviouslyStoredTokenWhenDiscoveryNeedsAnAuthenticationChallenge() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        String metadataUrl = "https://api.example.com/resource-info";
+        HttpClient http = mockClient(requests, false, request -> {
+            if (request.uri().toString().equals(RESOURCE)) {
+                return response(401, "", "Bearer resource_metadata=\"" + metadataUrl + "\"");
+            }
+            if (request.uri().toString().equals(metadataUrl)) {
+                return response(200, "{\"resource\":\"" + RESOURCE + "\",\"authorization_servers\":[\"" + ISSUER + "\"]}");
+            }
+            return null;
+        });
+        var store = new InMemoryKindeAgentStore();
+        var original = authorizedClient(http, store);
+        assertEquals(original.getStoredToken(), dcrClient(http, store).getAccessToken());
+        assertEquals(2, requests.stream().filter(r -> r.uri().toString().equals(metadataUrl)).count());
+    }
+
+    @Test
+    void rejectsDiscoveryMetadataForADifferentResourceIdentifier() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var client = dcrClient(mockClient(requests, false, request ->
+                request.uri().getPath().equals("/.well-known/oauth-protected-resource/mcp")
+                        ? response(200, "{\"resource\":\"https://api.example.com\","
+                                + "\"authorization_servers\":[\"" + ISSUER + "\"]}") : null),
+                new InMemoryKindeAgentStore());
+
+        assertThrows(IOException.class, client::beginAuthorization);
+        assertFalse(requests.stream().anyMatch(r -> r.uri().toString().equals(AS_METADATA)));
+    }
+
+    @Test
+    void disconnectKeepsAFailedRevocationRetryableWithoutRestoringTheGrant() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var client = authorizedClient(mockClient(requests, false, request ->
+                request.uri().getPath().endsWith("/revoke")
+                        && requests.stream().filter(r -> r.uri().equals(request.uri())).count() == 1
+                        ? response(503, "{}") : null), new InMemoryKindeAgentStore());
+
+        assertThrows(IOException.class, client::disconnect);
+        assertNull(client.getStoredToken());
+        client.disconnect();
+        client.disconnect();
+        assertEquals(2, requests.stream().filter(r -> r.uri().getPath().endsWith("/revoke")).count());
+    }
+
+    @Test
+    void registrationNotFoundDoesNotEraseAUsableGrant() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var store = new InMemoryKindeAgentStore();
+        var client = authorizedClient(mockClient(requests, false, request ->
+                request.uri().getPath().endsWith("/register")
+                        && requests.stream().filter(r -> r.uri().equals(request.uri())).count() == 2
+                        ? response(404, "{}") : null), store);
+        var usable = client.getAccessToken();
+        store.deleteRegistration(ISSUER, "http://127.0.0.1:53682/callback");
+
+        assertThrows(IOException.class, client::beginAuthorization);
+        assertEquals(usable, client.getAccessToken());
+    }
+
+    @Test
+    void retainsAShortLivedTokenWithoutRefreshUntilItExpires() throws Exception {
+        var store = new InMemoryKindeAgentStore();
+        var client = dcrClient(mockClient(new ArrayList<>(), false), store);
+        long now = java.time.Instant.now().getEpochSecond();
+        var shortLived = new KindeAgentToken("short-lived", null, now + 30, "offline", "agent", null, "none");
+        store.saveToken(ISSUER, RESOURCE, shortLived);
+        assertEquals(shortLived, client.getAccessToken());
+
+        store.saveToken(ISSUER, RESOURCE, new KindeAgentToken(
+                "expired", null, now - 1, "offline", "agent", null, "none"));
+        assertThrows(KindeAgentAuthorizationRequiredException.class, client::getAccessToken);
+        assertNull(client.getStoredToken());
+    }
+
+    @Test
+    void acceptsAnIpv6LoopbackRedirectInCimd() {
+        var redirects = List.of("http://[::1]:53682/callback", "http://127.0.0.1:53682/callback",
+                "https://agent.example.com/callback");
+        assertEquals(redirects, KindeClientMetadataDocument.build(
+                "https://agent.example.com/client.json", "Agent", redirects, null, null).get("redirect_uris"));
     }
 
     @Test
@@ -182,10 +284,14 @@ class KindeAgentClientTest {
         });
         KindeAgentClient client = authorizedClient(httpClient, new InMemoryKindeAgentStore());
 
-        HttpResponse<String> response = client.fetch(
-                HttpRequest.newBuilder(URI.create(RESOURCE)).build(), HttpResponse.BodyHandlers.ofString());
+        List<Integer> handled = new ArrayList<>();
+        HttpResponse<String> response = client.fetch(HttpRequest.newBuilder(URI.create(RESOURCE)).build(), info -> {
+            handled.add(info.statusCode());
+            return HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8);
+        });
 
         assertEquals(200, response.statusCode());
+        assertEquals(List.of(200), handled);
         assertEquals(1, requests.stream().filter(KindeAgentClientTest::isRefreshQuietly).count());
         assertEquals(2, requests.stream().filter(KindeAgentClientTest::isResourceCall).count());
     }
@@ -201,7 +307,7 @@ class KindeAgentClientTest {
         KindeAgentAuthorizationRequiredException exception = assertThrows(
                 KindeAgentAuthorizationRequiredException.class,
                 () -> client.fetch(HttpRequest.newBuilder(URI.create(RESOURCE)).build(),
-                        HttpResponse.BodyHandlers.ofString()));
+                        info -> { throw new AssertionError("A discarded 403 must not open the caller's body"); }));
 
         assertEquals(List.of("offline", "write:docs"), exception.getRequiredScopes());
         String stepUp = client.beginAuthorization(exception.getRequiredScopes()).authorizationUrl();
@@ -218,6 +324,9 @@ class KindeAgentClientTest {
                 HttpRequest.newBuilder(URI.create("https://evil.example.com/mcp")).build(),
                 HttpResponse.BodyHandlers.ofString()));
         assertEquals(sent, requests.size());
+        assertTrue(client.coversResource(URI.create(RESOURCE + "/tools")));
+        assertFalse(client.coversResource(URI.create(RESOURCE + "-other/tools")));
+        assertFalse(client.coversResource(URI.create(RESOURCE + "/./tools")));
     }
 
     @Test
@@ -225,7 +334,7 @@ class KindeAgentClientTest {
         List<HttpRequest> requests = new ArrayList<>();
         KindeAgentStore store = new InMemoryKindeAgentStore();
         KindeAgentToken rotated = new KindeAgentToken("other-access-token", "rotated-refresh-token",
-                java.time.Instant.now().plusSeconds(3600).getEpochSecond(), "offline",
+                java.time.Instant.now().plusSeconds(30).getEpochSecond(), "offline",
                 "dcr-client", "agent-secret", "client_secret_basic");
         KindeAgentClient client = authorizedClient(mockClient(requests, false, request -> {
             if (!isRefresh(request)) {
@@ -244,6 +353,21 @@ class KindeAgentClientTest {
         List<HttpRequest> requests = new ArrayList<>();
         KindeAgentClient client = authorizedClient(mockClient(requests, false, request -> isRefresh(request)
                 ? response(400, "{\"error\":\"invalid_grant\"}") : null), new InMemoryKindeAgentStore());
+
+        assertThrows(KindeAgentAuthorizationRequiredException.class, client::refresh);
+        assertNull(client.getStoredToken());
+    }
+
+    @Test
+    void successfulRefreshDoesNotRestoreATokenRemovedByAnotherClient() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var store = new InMemoryKindeAgentStore();
+        var client = authorizedClient(mockClient(requests, false, request -> {
+            if (isRefresh(request)) {
+                store.deleteToken(ISSUER, RESOURCE);
+            }
+            return null;
+        }), store);
 
         assertThrows(KindeAgentAuthorizationRequiredException.class, client::refresh);
         assertNull(client.getStoredToken());
@@ -270,6 +394,8 @@ class KindeAgentClientTest {
         assertEquals("a b", challenge.scope());
         assertEquals("https://api.example.com/.well-known/oauth-protected-resource/mcp", challenge.resourceMetadata());
         assertNull(BearerChallenge.parse(List.of("Basic realm=\"x\"")));
+        assertEquals("invalid_token", BearerChallenge.parse(List.of(
+                "Bearer error=\"insufficient_scope", "Bearer error=\"invalid_token\"")).error());
     }
 
     @Test
@@ -301,8 +427,18 @@ class KindeAgentClientTest {
             requests.add(request);
             HttpResponse<String> overridden = override.respond(request);
             if (overridden != null) {
+                if (isResourceCall(request)) {
+                    HttpResponse.BodyHandler<?> handler = invocation.getArgument(1);
+                    HttpResponse.ResponseInfo info = mock(HttpResponse.ResponseInfo.class);
+                    int status = overridden.statusCode();
+                    HttpHeaders headers = overridden.headers();
+                    when(info.statusCode()).thenReturn(status);
+                    when(info.headers()).thenReturn(headers);
+                    handler.apply(info);
+                }
                 return overridden;
             }
+
             String path = request.uri().getPath();
             if (path.endsWith("/.well-known/oauth-protected-resource/mcp")) {
                 return response(200, """
@@ -393,6 +529,13 @@ class KindeAgentClientTest {
         KindeAgentAuthorizationRequest authorization = client.beginAuthorization();
         client.completeAuthorization("auth-code", authorization.state());
         return client;
+    }
+
+    private static String formParameter(String form, String name) {
+        return java.util.Arrays.stream(form.split("&"))
+                .filter(pair -> pair.startsWith(name + "="))
+                .map(pair -> java.net.URLDecoder.decode(pair.substring(name.length() + 1), StandardCharsets.UTF_8))
+                .findFirst().orElseThrow();
     }
 
     private static String body(HttpRequest request) throws Exception {

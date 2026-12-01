@@ -37,7 +37,8 @@ public final class KindeAgentClient {
     private final KindeAgentStore store;
     private final ConcurrentMap<String, PendingAuthorization> pendingAuthorizations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CachedAuthorizationServer> authorizationServers = new ConcurrentHashMap<>();
-    private volatile String issuer;
+    private final List<PendingRevocation> pendingRevocations = new ArrayList<>();
+    private String issuer;
     private volatile String resourceMetadataUrl;
 
     public KindeAgentClient(
@@ -62,15 +63,8 @@ public final class KindeAgentClient {
         Instant now = Instant.now();
         pendingAuthorizations.entrySet().removeIf(entry ->
                 entry.getValue().createdAt().plus(PENDING_AUTHORIZATION_TTL).isBefore(now));
-        if (resourceMetadataUrl == null) {
-            HttpResponse<String> probe = get(options.getResourceUrl());
-            if (probe.statusCode() == 401) {
-                rememberChallenge(BearerChallenge.parse(wwwAuthenticate(probe)));
-            }
-        }
         KindeProtectedResource resource = discoverProtectedResource();
         AuthorizationServer authorizationServer = discoverAuthorizationServer(resource.issuer());
-        this.issuer = authorizationServer.issuer();
         ClientIdentity identity = chooseClient(authorizationServer);
 
         byte[] verifierBytes = randomBytes(32);
@@ -84,9 +78,7 @@ public final class KindeAgentClient {
         parameters.put("client_id", identity.clientId());
         parameters.put("redirect_uri", options.getRedirectUri());
         Set<String> scopes = new LinkedHashSet<>(options.getScopes());
-        additionalScopes.stream()
-                .filter(scope -> scope != null && !scope.isBlank() && !scope.equalsIgnoreCase("openid"))
-                .forEach(scopes::add);
+        KindeAgentClientOptions.addScopes(scopes, additionalScopes);
         parameters.put("scope", String.join(" ", scopes));
         parameters.put("state", state);
         parameters.put("code_challenge", challenge);
@@ -104,7 +96,7 @@ public final class KindeAgentClient {
         return completeAuthorization(code, returnedState, null);
     }
 
-    public KindeAgentToken completeAuthorization(String code, String returnedState, String responseIssuer)
+    public synchronized KindeAgentToken completeAuthorization(String code, String returnedState, String responseIssuer)
             throws IOException, InterruptedException {
         PendingAuthorization pending = returnedState == null ? null : pendingAuthorizations.remove(returnedState);
         if (pending == null || pending.createdAt().plus(PENDING_AUTHORIZATION_TTL).isBefore(Instant.now())
@@ -113,7 +105,7 @@ public final class KindeAgentClient {
                         returnedState.getBytes(StandardCharsets.UTF_8))) {
             throw new IllegalArgumentException("OAuth state is missing, invalid, or already used");
         }
-        if (pending.authorizationServer().authorizationResponseIssuerSupported()
+        if ((responseIssuer != null || pending.authorizationServer().authorizationResponseIssuerSupported())
                 && !pending.authorizationServer().issuer().equals(responseIssuer)) {
             throw new IllegalArgumentException("Authorization response issuer does not match discovery metadata");
         }
@@ -144,13 +136,14 @@ public final class KindeAgentClient {
         }
         JsonNode body = readSuccessfulResponse(response, "Token exchange");
         KindeAgentToken token = tokenFromResponse(body, pending.client());
-        this.issuer = pending.authorizationServer().issuer();
         store.saveToken(pending.authorizationServer().issuer(), options.getResourceUrl(), token);
+        this.issuer = pending.authorizationServer().issuer();
         return token;
     }
 
     public synchronized KindeAgentToken getAccessToken() throws IOException, InterruptedException {
-        KindeAgentToken token = currentToken();
+        String issuer = tokenIssuer();
+        KindeAgentToken token = store.getToken(issuer, options.getResourceUrl());
         if (token == null) {
             throw new KindeAgentAuthorizationRequiredException("No agent token is stored; begin authorization first");
         }
@@ -158,11 +151,14 @@ public final class KindeAgentClient {
             return token;
         }
         if (token.refreshToken() == null || token.refreshToken().isBlank()) {
-            store.deleteToken(tokenIssuer(), options.getResourceUrl());
+            if (token.expiresAt() > Instant.now().getEpochSecond()) {
+                return token;
+            }
+            store.deleteTokenIfUnchanged(issuer, options.getResourceUrl(), token);
             throw new KindeAgentAuthorizationRequiredException(
                     "The stored token has expired and has no refresh token; begin authorization again");
         }
-        return refresh(token);
+        return refresh(issuer, token);
     }
 
     /**
@@ -179,20 +175,22 @@ public final class KindeAgentClient {
             throw new IllegalArgumentException("Agent tokens are only sent to the configured resourceUrl");
         }
         KindeAgentToken token = getAccessToken();
-        HttpResponse<T> response = httpClient.send(withBearer(request, token.accessToken()), bodyHandler);
+        HttpResponse.BodyHandler<T> resourceBodyHandler = info ->
+                info.statusCode() == 401 || isStepUp(info.statusCode(), BearerChallenge.parse(
+                        info.headers().allValues("WWW-Authenticate")))
+                        ? HttpResponse.BodySubscribers.replacing(null) : bodyHandler.apply(info);
+        HttpResponse<T> response = httpClient.send(withBearer(request, token.accessToken()), resourceBodyHandler);
         if (response.statusCode() == 401
                 && recoverFromUnauthorized(token.accessToken(), wwwAuthenticate(response))) {
-            response = httpClient.send(withBearer(request, getAccessToken().accessToken()), bodyHandler);
+            response = httpClient.send(withBearer(request, getAccessToken().accessToken()), resourceBodyHandler);
         }
         BearerChallenge challenge = BearerChallenge.parse(wwwAuthenticate(response));
         if (response.statusCode() == 401) {
             rememberChallenge(challenge);
             throw new KindeAgentAuthorizationRequiredException("The resource rejected the agent token");
         }
-        if (response.statusCode() == 403 && challenge != null && "insufficient_scope".equals(challenge.error())) {
-            rememberChallenge(challenge);
-            List<String> scopes = challenge.scope() == null ? List.of() : List.of(challenge.scope().trim().split("\\s+"));
-            throw new KindeAgentAuthorizationRequiredException("The resource requires additional scopes", scopes);
+        if (isStepUp(response.statusCode(), challenge)) {
+            throw stepUp(challenge);
         }
         return response;
     }
@@ -206,7 +204,8 @@ public final class KindeAgentClient {
     public synchronized boolean recoverFromUnauthorized(String rejectedAccessToken, List<String> wwwAuthenticate)
             throws IOException, InterruptedException {
         rememberChallenge(BearerChallenge.parse(wwwAuthenticate));
-        KindeAgentToken current = currentToken();
+        String issuer = tokenIssuer();
+        KindeAgentToken current = store.getToken(issuer, options.getResourceUrl());
         if (current == null) {
             return false;
         }
@@ -214,62 +213,93 @@ public final class KindeAgentClient {
             return true;
         }
         if (current.refreshToken() == null || current.refreshToken().isBlank()) {
-            store.deleteToken(tokenIssuer(), options.getResourceUrl());
+            store.deleteTokenIfUnchanged(issuer, options.getResourceUrl(), current);
             return false;
         }
-        refresh(current);
+        refresh(issuer, current);
         return true;
     }
 
+    /** Returns the authorization needed for a bearer insufficient-scope challenge, or null for other challenges. */
+    public KindeAgentAuthorizationRequiredException insufficientScope(List<String> wwwAuthenticate) {
+        BearerChallenge challenge = BearerChallenge.parse(wwwAuthenticate);
+        return isStepUp(403, challenge) ? stepUp(challenge) : null;
+    }
+
+    private static boolean isStepUp(int status, BearerChallenge challenge) {
+        return status == 403 && challenge != null && "insufficient_scope".equals(challenge.error());
+    }
+
+    private KindeAgentAuthorizationRequiredException stepUp(BearerChallenge challenge) {
+        rememberChallenge(challenge);
+        String scope = challenge.scope();
+        List<String> scopes = scope == null || scope.isBlank() ? List.of() : List.of(scope.trim().split("\\s+"));
+        return new KindeAgentAuthorizationRequiredException("The resource requires additional scopes", scopes);
+    }
+
     public synchronized KindeAgentToken refresh() throws IOException, InterruptedException {
-        KindeAgentToken token = currentToken();
+        String issuer = tokenIssuer();
+        KindeAgentToken token = store.getToken(issuer, options.getResourceUrl());
         if (token == null || token.refreshToken() == null || token.refreshToken().isBlank()) {
             throw new IllegalStateException("No refresh token is stored");
         }
-        return refresh(token);
+        return refresh(issuer, token);
     }
 
     public void disconnect() throws IOException, InterruptedException {
         disconnect(false);
     }
 
-    /** Revokes and clears the stored token; {@code forget} also clears the dynamic client registration. */
+    /**
+     * Clears the active token and revokes it; call again on this client to retry a failed revocation.
+     * {@code forget} also clears the dynamic client registration.
+     */
     public synchronized void disconnect(boolean forget) throws IOException, InterruptedException {
-        if (forget) {
-            store.deleteRegistration(tokenIssuer(), options.getRedirectUri());
-        }
-        KindeAgentToken token = currentToken();
-        if (token == null) {
-            return;
-        }
-        try {
-            AuthorizationServer authorizationServer = discoverAuthorizationServer(tokenIssuer());
-            if (authorizationServer.revocationEndpoint() != null) {
-                Map<String, String> parameters = new LinkedHashMap<>();
-                String revocationToken = token.refreshToken() == null ? token.accessToken() : token.refreshToken();
-                parameters.put("token", revocationToken);
-                parameters.put("token_type_hint", token.refreshToken() == null ? "access_token" : "refresh_token");
-                parameters.put("client_id", token.clientId());
-                if ("client_secret_post".equals(token.tokenEndpointAuthMethod())
-                        && token.clientSecret() != null) {
-                    parameters.put("client_secret", token.clientSecret());
-                }
-                HttpResponse<String> response = postForm(
-                        authorizationServer.revocationEndpoint(),
-                        parameters,
-                        "client_secret_basic".equals(token.tokenEndpointAuthMethod())
-                                ? basicAuthorization(token.clientId(), token.clientSecret()) : null);
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    throw new IOException("Token revocation returned HTTP " + response.statusCode());
-                }
+        String issuer = tokenIssuer();
+        String resourceUrl = options.getResourceUrl();
+        KindeAgentToken token = store.getToken(issuer, resourceUrl);
+        if (token != null) {
+            if (!store.deleteTokenIfUnchanged(issuer, resourceUrl, token)) {
+                throw new IOException("The stored token changed during disconnect; retry disconnect");
             }
-        } finally {
-            store.deleteToken(tokenIssuer(), options.getResourceUrl());
+            pendingRevocations.add(new PendingRevocation(issuer, token));
+        }
+        if (forget) {
+            store.deleteRegistration(issuer, options.getRedirectUri());
+        }
+        var revocations = pendingRevocations.iterator();
+        while (revocations.hasNext()) {
+            revoke(revocations.next());
+            revocations.remove();
         }
     }
 
-    public KindeAgentToken getStoredToken() throws IOException, InterruptedException {
-        return currentToken();
+    private void revoke(PendingRevocation pending) throws IOException, InterruptedException {
+        String endpoint = discoverAuthorizationServer(pending.issuer()).revocationEndpoint();
+        if (endpoint == null) {
+            return;
+        }
+        KindeAgentToken token = pending.token();
+        boolean hasRefreshToken = token.refreshToken() != null && !token.refreshToken().isBlank();
+        Map<String, String> parameters = new LinkedHashMap<>();
+        parameters.put("token", hasRefreshToken ? token.refreshToken() : token.accessToken());
+        parameters.put("token_type_hint", hasRefreshToken ? "refresh_token" : "access_token");
+        parameters.put("client_id", token.clientId());
+        if ("client_secret_post".equals(token.tokenEndpointAuthMethod()) && token.clientSecret() != null) {
+            parameters.put("client_secret", token.clientSecret());
+        }
+        HttpResponse<String> response = postForm(endpoint, parameters,
+                "client_secret_basic".equals(token.tokenEndpointAuthMethod())
+                        ? basicAuthorization(token.clientId(), token.clientSecret()) : null);
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IOException("Token revocation returned HTTP " + response.statusCode());
+        }
+    }
+
+    private record PendingRevocation(String issuer, KindeAgentToken token) {}
+
+    public synchronized KindeAgentToken getStoredToken() throws IOException, InterruptedException {
+        return store.getToken(tokenIssuer(), options.getResourceUrl());
     }
 
     /** Whether {@code uri} is the configured resource (or below it), i.e. may receive the agent's token. */
@@ -277,8 +307,7 @@ public final class KindeAgentClient {
         return uri != null && resourceCovers(options.getResourceUrl(), uri);
     }
 
-    private KindeAgentToken refresh(KindeAgentToken current) throws IOException, InterruptedException {
-        String issuer = tokenIssuer();
+    private KindeAgentToken refresh(String issuer, KindeAgentToken current) throws IOException, InterruptedException {
         AuthorizationServer authorizationServer = discoverAuthorizationServer(issuer);
         Map<String, String> parameters = new LinkedHashMap<>();
         parameters.put("grant_type", "refresh_token");
@@ -297,13 +326,10 @@ public final class KindeAgentClient {
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             String errorCode = oauthErrorCode(response.body());
             if ("invalid_grant".equals(errorCode)) {
-                // Another client sharing the store may have rotated the refresh token first; keep its result.
-                KindeAgentToken stored = store.getToken(issuer, options.getResourceUrl());
-                if (stored != null && !stored.expiresSoon()
-                        && !Objects.equals(stored.refreshToken(), current.refreshToken())) {
-                    return stored;
+                String resourceUrl = options.getResourceUrl();
+                if (!store.deleteTokenIfUnchanged(issuer, resourceUrl, current)) {
+                    return tokenAfterConcurrentRefresh(issuer);
                 }
-                store.deleteToken(issuer, options.getResourceUrl());
                 throw new KindeAgentAuthorizationRequiredException(
                         "The refresh token is no longer valid; begin authorization again");
             }
@@ -311,7 +337,9 @@ public final class KindeAgentClient {
                 KindeAgentRegistration registration = store.getRegistration(issuer, options.getRedirectUri());
                 if (registration != null && registration.clientId().equals(current.clientId())
                         && authorizationServer.registrationEndpoint() != null) {
-                    store.deleteToken(issuer, options.getResourceUrl());
+                    if (!store.deleteTokenIfUnchanged(issuer, options.getResourceUrl(), current)) {
+                        return tokenAfterConcurrentRefresh(issuer);
+                    }
                     KindeAgentRegistration renewed = register(authorizationServer);
                     store.saveRegistration(issuer, options.getRedirectUri(), renewed);
                     throw new KindeAgentAuthorizationRequiredException(
@@ -332,13 +360,40 @@ public final class KindeAgentClient {
                     current.clientSecret(),
                     current.tokenEndpointAuthMethod());
         }
-        store.saveToken(issuer, options.getResourceUrl(), refreshed);
-        return refreshed;
+        if (store.replaceTokenIfUnchanged(issuer, options.getResourceUrl(), current, refreshed)) {
+            return refreshed;
+        }
+        return tokenAfterConcurrentRefresh(issuer);
+    }
+
+    private KindeAgentToken tokenAfterConcurrentRefresh(String issuer) throws IOException {
+        KindeAgentToken replacement = store.getToken(issuer, options.getResourceUrl());
+        if (replacement == null) {
+            throw new KindeAgentAuthorizationRequiredException(
+                    "The stored token was removed during refresh; begin authorization again");
+        }
+        if (replacement.expiresAt() <= Instant.now().getEpochSecond()) {
+            throw new IOException("The stored token changed during refresh; retry with the replacement");
+        }
+        return replacement;
     }
 
     private KindeProtectedResource discoverProtectedResource() throws IOException, InterruptedException {
         URI resource = URI.create(options.getResourceUrl());
-        List<String> candidates = new ArrayList<>();
+        IOException probeFailure = null;
+        if (resourceMetadataUrl == null) {
+            try {
+                var request = HttpRequest.newBuilder(resource).timeout(options.getRequestTimeout()).build();
+                var probe = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+                if (probe.statusCode() == 401) {
+                    rememberChallenge(BearerChallenge.parse(wwwAuthenticate(probe)));
+                }
+            } catch (IOException exception) {
+                // The resource may be unavailable while its well-known metadata is still reachable.
+                probeFailure = exception;
+            }
+        }
+        Set<String> candidates = new LinkedHashSet<>();
         if (resourceMetadataUrl != null) {
             candidates.add(resourceMetadataUrl);
         }
@@ -354,7 +409,7 @@ public final class KindeAgentClient {
             JsonNode document = OBJECT_MAPPER.readTree(response.body());
             String advertisedResource = document.path("resource").asText(null);
             JsonNode servers = document.path("authorization_servers");
-            if (advertisedResource == null || !resourceCovers(advertisedResource, resource)
+            if (!options.getResourceUrl().equals(advertisedResource)
                     || !servers.isArray() || servers.isEmpty() || !servers.get(0).isTextual()) {
                 throw new IOException("Protected resource metadata is missing valid resource or authorization_servers");
             }
@@ -372,7 +427,8 @@ public final class KindeAgentClient {
             }
             return new KindeProtectedResource(issuer);
         }
-        throw new IOException("Could not retrieve protected resource metadata for " + options.getResourceUrl());
+        throw new IOException("Could not retrieve protected resource metadata for " + options.getResourceUrl(),
+                probeFailure);
     }
 
     private AuthorizationServer discoverAuthorizationServer(String issuer) throws IOException, InterruptedException {
@@ -464,7 +520,6 @@ public final class KindeAgentClient {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() == 404) {
             store.deleteRegistration(authorizationServer.issuer(), options.getRedirectUri());
-            store.deleteToken(authorizationServer.issuer(), options.getResourceUrl());
             authorizationServers.remove(authorizationServer.issuer());
             throw new IOException("Dynamic client registration endpoint was not found; the application may have been deleted");
         }
@@ -583,13 +638,6 @@ public final class KindeAgentClient {
                 client.authMethod());
     }
 
-    private KindeAgentToken currentToken() throws IOException, InterruptedException {
-        if (issuer == null) {
-            issuer = discoverProtectedResource().issuer();
-        }
-        return store.getToken(issuer, options.getResourceUrl());
-    }
-
     private String tokenIssuer() throws IOException, InterruptedException {
         if (issuer == null) {
             issuer = discoverProtectedResource().issuer();
@@ -599,14 +647,33 @@ public final class KindeAgentClient {
 
     private static boolean resourceCovers(String advertised, URI resource) {
         URI metadataResource = URI.create(advertised);
-        if (!metadataResource.getScheme().equalsIgnoreCase(resource.getScheme())
+        if (resource.isOpaque() || !metadataResource.getScheme().equalsIgnoreCase(resource.getScheme())
                 || !metadataResource.getRawAuthority().equalsIgnoreCase(resource.getRawAuthority())) {
+            return false;
+        }
+        if (!isUnambiguousPath(metadataResource) || !isUnambiguousPath(resource)) {
             return false;
         }
         String basePath = normalizePath(metadataResource.getRawPath());
         String resourcePath = normalizePath(resource.getRawPath());
         return resourcePath.equals(basePath) || resourcePath.startsWith(basePath.endsWith("/")
                 ? basePath : basePath + "/");
+    }
+
+    private static boolean isUnambiguousPath(URI uri) {
+        String decoded = uri.getPath();
+        String raw = uri.getRawPath().toLowerCase(java.util.Locale.ROOT);
+        if (decoded.indexOf('%') >= 0 || decoded.indexOf('\\') >= 0 || decoded.indexOf(';') >= 0
+                || decoded.contains("//")
+                || raw.contains("%2f")) {
+            return false;
+        }
+        for (String segment : decoded.split("/")) {
+            if (segment.equals(".") || segment.equals("..")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String normalizePath(String value) {

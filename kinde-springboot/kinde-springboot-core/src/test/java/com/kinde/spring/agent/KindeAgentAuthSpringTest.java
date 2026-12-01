@@ -1,7 +1,9 @@
 package com.kinde.spring.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.kinde.agents.KindeAgentAuthContext;
 import com.kinde.agents.KindeAgentAuthException;
@@ -10,6 +12,7 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 
@@ -35,6 +38,26 @@ class KindeAgentAuthSpringTest {
 
         assertThrows(KindeAgentAuthException.class, () -> verifier(scopedIssuerDecoder).verify("token"));
         assertThrows(KindeAgentAuthException.class, () -> verifier(wrongAudienceDecoder).verify("token"));
+    }
+
+    @Test
+    void rejectsJwtWithoutAudience() {
+        JwtDecoder decoder = token -> Jwt.withTokenValue(token).header("alg", "RS256")
+                .issuer(DOMAIN).expiresAt(Instant.now().plusSeconds(600)).build();
+        assertEquals(401, assertThrows(KindeAgentAuthException.class, () -> verifier(decoder).verify("token"))
+                .getHttpStatus());
+    }
+
+    @Test
+    void matchesTheResourcePathWithTheServletContextPrefix() {
+        var options = KindeAgentAuthOptions.builder().domain(DOMAIN)
+                .applicationClientId("app-id").resourceUrl("https://api.example.com/app/mcp").build();
+        var filter = new KindeAgentAuthFilter(new com.kinde.agents.KindeAgentAuth(options, token -> null));
+        var request = new MockHttpServletRequest("POST", "/app/mcp/tools");
+        request.setContextPath("/app");
+        assertFalse(filter.shouldNotFilter(request));
+        request.setRequestURI("/app/health");
+        assertTrue(filter.shouldNotFilter(request));
     }
 
     private static com.kinde.agents.KindeTokenVerifier verifier(JwtDecoder decoder) {

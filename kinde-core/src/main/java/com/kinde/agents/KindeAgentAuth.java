@@ -1,7 +1,6 @@
 package com.kinde.agents;
 
 import java.net.http.HttpClient;
-import java.util.Locale;
 import java.util.Objects;
 
 public final class KindeAgentAuth {
@@ -42,13 +41,16 @@ public final class KindeAgentAuth {
                     KindeAgentAuthException.Failure.MISSING_TOKEN, "Bearer token is required");
         }
         int separator = authorizationHeader.indexOf(' ');
-        if (separator <= 0 || !authorizationHeader.substring(0, separator).toLowerCase(Locale.ROOT).equals("bearer")
-                || separator != authorizationHeader.lastIndexOf(' ')) {
+        if (separator != 6 || !authorizationHeader.regionMatches(true, 0, "Bearer", 0, 6)) {
             throw new KindeAgentAuthException(
                     KindeAgentAuthException.Failure.INVALID_TOKEN, "Malformed bearer authorization header");
         }
-        String token = authorizationHeader.substring(separator + 1);
-        if (token.isBlank() || token.contains(" ")) {
+        int tokenStart = separator + 1;
+        while (tokenStart < authorizationHeader.length() && authorizationHeader.charAt(tokenStart) == ' ') {
+            tokenStart++;
+        }
+        String token = authorizationHeader.substring(tokenStart);
+        if (token.isEmpty() || token.chars().anyMatch(Character::isWhitespace)) {
             throw new KindeAgentAuthException(
                     KindeAgentAuthException.Failure.INVALID_TOKEN, "Malformed bearer authorization header");
         }

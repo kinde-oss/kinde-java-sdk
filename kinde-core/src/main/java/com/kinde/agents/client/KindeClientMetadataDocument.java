@@ -68,7 +68,7 @@ public final class KindeClientMetadataDocument {
         boolean loopback = "http".equalsIgnoreCase(uri.getScheme())
                 && ("localhost".equalsIgnoreCase(uri.getHost())
                 || "127.0.0.1".equals(uri.getHost())
-                || "::1".equals(uri.getHost()));
+                || "[::1]".equals(uri.getHost()));
         if (!httpsSameHost && !loopback) {
             throw new IllegalArgumentException(
                     "redirectUri must use https on the CIMD host or http on localhost/127.0.0.1/[::1]");

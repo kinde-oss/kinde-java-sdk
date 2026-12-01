@@ -1,5 +1,6 @@
 package com.kinde.spring.agent;
 
+import com.kinde.agents.client.KindeAgentAuthorizationRequiredException;
 import com.kinde.agents.client.KindeAgentClient;
 import java.io.IOException;
 import java.util.Map;
@@ -19,10 +20,10 @@ public final class KindeAgentClientCallbackController {
 
     @GetMapping("${kinde.agent-client.callback-path:/oauth/callback}")
     public ResponseEntity<?> callback(
-            @RequestParam(required = false) String code,
-            @RequestParam(required = false) String state,
-            @RequestParam(required = false) String iss,
-            @RequestParam(required = false) String error) {
+            @RequestParam(name = "code", required = false) String code,
+            @RequestParam(name = "state", required = false) String state,
+            @RequestParam(name = "iss", required = false) String iss,
+            @RequestParam(name = "error", required = false) String error) {
         if (error != null) {
             return ResponseEntity.badRequest().body(Map.of("error", "Authorization was not completed"));
         }
@@ -33,6 +34,8 @@ public final class KindeAgentClientCallbackController {
                     .body("<!doctype html><title>Connected</title>You can close this window.");
         } catch (IllegalArgumentException exception) {
             return ResponseEntity.badRequest().body(Map.of("error", "Invalid authorization response"));
+        } catch (KindeAgentAuthorizationRequiredException exception) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Start authorization again"));
         } catch (IOException exception) {
             return ResponseEntity.status(502).body(Map.of("error", "Kinde token exchange failed"));
         } catch (InterruptedException exception) {

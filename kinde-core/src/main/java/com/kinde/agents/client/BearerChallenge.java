@@ -88,6 +88,9 @@ record BearerChallenge(Map<String, String> parameters) {
                     }
                     parameterValue.append(header.charAt(index++));
                 }
+                if (index == length) {
+                    return null;
+                }
                 index++;
             } else {
                 while (index < length && " \t,".indexOf(header.charAt(index)) < 0) {

@@ -24,9 +24,10 @@ public final class KindeAgentAuthSpring {
             } catch (JwtException exception) {
                 throw invalidToken(exception);
             }
+            List<String> audience = jwt.getAudience();
             if (!"RS256".equals(jwt.getHeaders().get("alg"))
                     || jwt.getIssuer() == null || !options.getDomain().equals(jwt.getIssuer().toString())
-                    || !jwt.getAudience().contains(options.getResourceUrl())
+                    || audience == null || !audience.contains(options.getResourceUrl())
                     || jwt.getExpiresAt() == null
                     || jwt.getExpiresAt().getEpochSecond()
                     < java.time.Instant.now().minus(options.getClockTolerance()).getEpochSecond()) {

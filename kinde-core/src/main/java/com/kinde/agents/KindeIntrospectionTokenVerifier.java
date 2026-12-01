@@ -191,6 +191,9 @@ public final class KindeIntrospectionTokenVerifier implements KindeTokenVerifier
     }
 
     private static long numberClaim(Object value) {
+        if (value instanceof java.util.Date date) {
+            return date.toInstant().getEpochSecond();
+        }
         return value instanceof Number number ? number.longValue() : 0L;
     }
 }

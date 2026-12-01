@@ -116,6 +116,7 @@ Add it to the security chain that protects the MCP resource:
 
 ```java
 http.securityMatcher("/mcp/**")
+        .csrf(csrf -> csrf.disable()) // Only for this bearer-only chain, not cookie-authenticated routes.
         .addFilterBefore(kindeAgentAuthFilter, AuthorizationFilter.class)
         .authorizeHttpRequests(authorize -> authorize.anyRequest().authenticated());
 ```
@@ -133,6 +134,13 @@ its issuer. `KINDE_AGENT_AUTH_*` environment variables (for example
 If the resource is called cross-origin, configure the application's CORS layer before
 the auth filter, allow the required MCP methods/headers, and expose `WWW-Authenticate`.
 The auth filter passes `OPTIONS` preflight requests through without requiring a token.
+
+For a non-root servlet context, include the public context prefix in `resource-url`.
+Route the advertised origin-level metadata URL through your ingress. For example, with
+`server.servlet.context-path=/app` and resource URL `https://api.example.com/app/mcp`,
+rewrite `/.well-known/oauth-protected-resource/app/mcp` to
+`/app/.well-known/oauth-protected-resource/app/mcp` before forwarding to Spring. Keep
+the public well-known URL unchanged in the challenge.
 
 ### Agent client core
 
@@ -177,7 +185,8 @@ try {
 }
 ```
 
-`client.disconnect()` revokes the refresh token and removes the stored token;
+`client.disconnect()` removes the stored token and revokes the refresh token; if
+revocation fails, retry `disconnect()` on the same client instance.
 `client.disconnect(true)` also forgets a dynamically registered client.
 
 Spring Boot can serve the CIMD document when `kinde.agent-auth.client-metadata-url` is
@@ -219,6 +228,10 @@ var transport = HttpClientStreamableHttpTransport.builder("https://api.example.c
         .authorizationErrorHandler(auth.authorizationErrorHandler())
         .build();
 ```
+
+On `403 insufficient_scope`, the adapter surfaces an `UncheckedIOException` whose
+cause is `KindeAgentAuthorizationRequiredException`. Pass the cause's required scopes
+to `beginAuthorization(scopes)` to start step-up.
 
 ### J2EE
 

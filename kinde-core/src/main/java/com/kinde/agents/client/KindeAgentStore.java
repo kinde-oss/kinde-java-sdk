@@ -12,4 +12,10 @@ public interface KindeAgentStore {
     void saveToken(String issuer, String resourceUrl, KindeAgentToken token);
 
     void deleteToken(String issuer, String resourceUrl);
+
+    /** Atomically deletes the token only if the stored value still equals {@code expected}. */
+    boolean deleteTokenIfUnchanged(String issuer, String resourceUrl, KindeAgentToken expected);
+
+    /** Atomically replaces the token only if the stored value still equals {@code expected}. */
+    boolean replaceTokenIfUnchanged(String issuer, String resourceUrl, KindeAgentToken expected, KindeAgentToken token);
 }

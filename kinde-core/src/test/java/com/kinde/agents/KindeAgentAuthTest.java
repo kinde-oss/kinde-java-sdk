@@ -6,9 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class KindeAgentAuthTest {
     private static final String DOMAIN = "https://tenant.kinde.com";
@@ -54,19 +55,28 @@ class KindeAgentAuthTest {
     @Test
     void introspectionUsesApplicationCredentialsAndChecksAudience() throws Exception {
         HttpClient client = mock(HttpClient.class);
+        long expiry = Instant.now().plusSeconds(600).getEpochSecond();
         HttpResponse<String> response = response(200, """
                 {"active":true,"sub":"kp_user","scope":"offline profile","client_id":"agent",
-                 "aud":["https://other.example.com","https://api.example.com/mcp"],
-                 "exp":%d}
-                """.formatted(Instant.now().plusSeconds(600).getEpochSecond()));
+                 "aud":["https://other.example.com","https://api.example.com/mcp"]}
+                """);
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(
                 options().build(), client);
 
         KindeAgentAuthContext context = verifier.verify(jwtPayload("""
                 {"sub":"kp_user","email":"user@example.com","org_code":"org",
-                 "permissions":["read:docs"],"roles":[{"key":"admin"}]}
-                """));
+                 "permissions":["read:docs"],"roles":[{"key":"admin"}],"exp":%d}
+                """.formatted(expiry)));
+
+        var request = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client).send(request.capture(), any(HttpResponse.BodyHandler.class));
+        assertEquals(options().build().getIntrospectionUrl(), request.getValue().uri().toString());
+        assertEquals("POST", request.getValue().method());
+        assertEquals("Basic " + Base64.getEncoder().encodeToString(
+                        (CLIENT_ID + ":application-secret").getBytes(StandardCharsets.UTF_8)),
+                request.getValue().headers().firstValue("Authorization").orElseThrow());
+        assertEquals(expiry, context.getExpiresAt());
 
         assertEquals("kp_user", context.getUserId());
         assertEquals("user@example.com", context.getEmail());

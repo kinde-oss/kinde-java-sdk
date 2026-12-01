@@ -1,5 +1,6 @@
 package com.kinde.servlet;
 
+import com.kinde.agents.client.KindeAgentAuthorizationRequiredException;
 import com.kinde.agents.client.KindeAgentClient;
 import java.io.IOException;
 import jakarta.servlet.ServletException;
@@ -32,6 +33,9 @@ public final class KindeAgentClientCallbackServlet extends HttpServlet {
             throw new ServletException("Kinde agent token exchange was interrupted", exception);
         } catch (IllegalArgumentException exception) {
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid authorization response");
+            return;
+        } catch (KindeAgentAuthorizationRequiredException exception) {
+            response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Start authorization again");
             return;
         } catch (IOException exception) {
             throw new ServletException("Kinde agent token exchange failed", exception);

@@ -2,7 +2,8 @@ package com.kinde.mcp;
 
 import com.kinde.agents.client.KindeAgentAuthorizationRequiredException;
 import com.kinde.agents.client.KindeAgentClient;
-import io.modelcontextprotocol.client.transport.customizer.McpHttpClientAuthorizationErrorHandler;
+import io.modelcontextprotocol.client.transport.HttpRequestSnapshot;
+import io.modelcontextprotocol.client.transport.customizer.McpHttpClientTransportAuthorizationErrorHandler;
 import io.modelcontextprotocol.client.transport.customizer.McpSyncHttpClientRequestCustomizer;
 import io.modelcontextprotocol.common.McpTransportContext;
 import java.io.IOException;
@@ -11,7 +12,6 @@ import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Connects {@link KindeAgentClient} to the official Java MCP client transport: adds the agent's bearer token
@@ -30,7 +30,6 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class KindeMcpClientAuth implements McpSyncHttpClientRequestCustomizer {
     private final KindeAgentClient client;
-    private final AtomicReference<String> lastAccessToken = new AtomicReference<>();
 
     public KindeMcpClientAuth(KindeAgentClient client) {
         this.client = Objects.requireNonNull(client, "client");
@@ -48,7 +47,6 @@ public final class KindeMcpClientAuth implements McpSyncHttpClientRequestCustomi
         }
         try {
             String accessToken = client.getAccessToken().accessToken();
-            lastAccessToken.set(accessToken);
             builder.setHeader("Authorization", "Bearer " + accessToken);
         } catch (KindeAgentAuthorizationRequiredException exception) {
             // Send the request without a token; the server's 401 tells the caller to authorize.
@@ -60,17 +58,28 @@ public final class KindeMcpClientAuth implements McpSyncHttpClientRequestCustomi
         }
     }
 
-    public McpHttpClientAuthorizationErrorHandler authorizationErrorHandler() {
-        return McpHttpClientAuthorizationErrorHandler.fromSync(this::handle);
+    public McpHttpClientTransportAuthorizationErrorHandler authorizationErrorHandler() {
+        return McpHttpClientTransportAuthorizationErrorHandler.fromSync(this::handle);
     }
 
-    boolean handle(HttpResponse.ResponseInfo response, McpTransportContext context) {
-        if (response.statusCode() != 401) {
+    boolean handle(HttpRequestSnapshot request, HttpResponse.ResponseInfo response, McpTransportContext context) {
+        if (!client.coversResource(request.requestUri())) {
+            return false;
+        }
+        var challenges = response.headers().allValues("WWW-Authenticate");
+        if (response.statusCode() == 403) {
+            var stepUp = client.insufficientScope(challenges);
+            if (stepUp != null) {
+                throw new UncheckedIOException(stepUp);
+            }
+            return false;
+        }
+        String header = request.headers().firstValue("Authorization").orElse("");
+        if (response.statusCode() != 401 || !header.startsWith("Bearer ") || header.length() == 7) {
             return false;
         }
         try {
-            return client.recoverFromUnauthorized(
-                    lastAccessToken.get(), response.headers().allValues("WWW-Authenticate"));
+            return client.recoverFromUnauthorized(header.substring(7), challenges);
         } catch (KindeAgentAuthorizationRequiredException exception) {
             return false;
         } catch (IOException exception) {

@@ -36,4 +36,15 @@ public final class InMemoryKindeAgentStore implements KindeAgentStore {
     public void deleteToken(String issuer, String resourceUrl) {
         tokens.remove(issuer + "\n" + resourceUrl);
     }
+
+    @Override
+    public boolean deleteTokenIfUnchanged(String issuer, String resourceUrl, KindeAgentToken expected) {
+        return tokens.remove(issuer + "\n" + resourceUrl, expected);
+    }
+
+    @Override
+    public boolean replaceTokenIfUnchanged(
+            String issuer, String resourceUrl, KindeAgentToken expected, KindeAgentToken token) {
+        return tokens.replace(issuer + "\n" + resourceUrl, expected, token);
+    }
 }

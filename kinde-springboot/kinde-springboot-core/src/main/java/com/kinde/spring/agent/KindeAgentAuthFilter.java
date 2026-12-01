@@ -22,19 +22,24 @@ public final class KindeAgentAuthFilter extends OncePerRequestFilter {
     public static final String AUTH_CONTEXT_ATTRIBUTE = KindeAgentAuthContext.class.getName();
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final KindeAgentAuth agentAuth;
+    private final URI resource;
 
     public KindeAgentAuthFilter(KindeAgentAuth agentAuth) {
         this.agentAuth = agentAuth;
+        this.resource = URI.create(agentAuth.getOptions().getResourceUrl());
     }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String basePath = URI.create(agentAuth.getOptions().getResourceUrl()).getPath();
-        if (basePath == null || basePath.isEmpty() || basePath.equals("/")) {
-            return false;
-        }
-        String requestPath = request.getRequestURI().substring(request.getContextPath().length());
-        return !requestPath.equals(basePath) && !requestPath.startsWith(basePath.endsWith("/") ? basePath : basePath + "/");
+        String pathInfo = request.getPathInfo();
+        String mappedPath = request.getContextPath() + request.getServletPath() + (pathInfo == null ? "" : pathInfo);
+        return !matchesPath(request.getRequestURI(), resource.getRawPath())
+                && !matchesPath(mappedPath, resource.getPath());
+    }
+
+    private static boolean matchesPath(String requestPath, String basePath) {
+        return basePath.isEmpty() || basePath.equals("/") || requestPath.equals(basePath)
+                || requestPath.startsWith(basePath.endsWith("/") ? basePath : basePath + "/");
     }
 
     @Override

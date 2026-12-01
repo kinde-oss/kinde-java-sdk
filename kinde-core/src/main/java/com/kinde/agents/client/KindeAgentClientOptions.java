@@ -3,6 +3,8 @@ package com.kinde.agents.client;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -29,11 +31,9 @@ public final class KindeAgentClientOptions {
         if (requestTimeout.isZero() || requestTimeout.isNegative()) {
             throw new IllegalArgumentException("requestTimeout must be positive");
         }
-        this.scopes = builder.scopes.stream()
-                .filter(scope -> scope != null && !scope.isBlank())
-                .filter(scope -> !scope.equalsIgnoreCase("openid"))
-                .distinct()
-                .toList();
+        var scopes = new LinkedHashSet<String>();
+        addScopes(scopes, builder.scopes);
+        this.scopes = List.copyOf(scopes);
         if (clientId != null && clientId.isBlank()) {
             throw new IllegalArgumentException("clientId cannot be blank");
         }
@@ -75,6 +75,19 @@ public final class KindeAgentClientOptions {
 
     public List<String> getScopes() {
         return scopes.isEmpty() ? List.of("offline") : scopes;
+    }
+
+    static void addScopes(Collection<String> destination, Collection<String> entries) {
+        for (String entry : entries) {
+            if (entry == null || entry.isBlank()) {
+                continue;
+            }
+            for (String scope : entry.strip().split("\\s+")) {
+                if (!scope.equalsIgnoreCase("openid")) {
+                    destination.add(scope);
+                }
+            }
+        }
     }
 
     public Duration getRequestTimeout() {
