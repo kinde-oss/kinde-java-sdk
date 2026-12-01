@@ -371,6 +371,62 @@ public class KindeStepUpFilterTest {
         verify(mockSession, never()).stepUp(any());
     }
 
+    /** Makes the session hold what the last callback stored, as the redirected request finds it. */
+    private void followRedirect(AuthorizationUrl answered, KindeTokens stored) throws Exception {
+        KindeAuthentication authentication = new KindeAuthentication(principal("kp_1"), stored);
+        AuthorizationUrl consumed = answered.consumed();
+        when(session.getAttribute(KINDE_AUTHENTICATION)).thenReturn(authentication);
+        when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(consumed);
+        when(request.getParameter("code")).thenReturn(null);
+        when(request.getParameter("state")).thenReturn(null);
+    }
+
+    @Test
+    public void aSignInThatExpiresDuringTheRedirectCostsOneMoreStepUp() throws Exception {
+        KindeStepUpFilter shortest = new KindeStepUpFilter();
+        shortest.init(config("mfa", "30"));
+        AuthorizationUrl first = sent("", "mfa", 30, now() - 26);
+        callbackFor(first, tokens("mfa", now() - 25));
+        shortest.doFilter(request, response, filterChain);
+        verify(response).sendRedirect("/private/transfer");
+
+        // The redirected request arrives when the sign-in is past max_age, which stays strict
+        followRedirect(first, tokens("mfa", now() - 31));
+        AuthorizationUrl second = sent("", "mfa", 30, now());
+        when(mockSession.stepUp(any())).thenReturn(second);
+        shortest.doFilter(request, response, filterChain);
+        verify(filterChain, never()).doFilter(any(ServletRequest.class), any(ServletResponse.class));
+        verify(mockSession, times(1)).stepUp(any());
+
+        // Kinde has to prompt for a sign-in that old; the fresh one reaches the page
+        KindeTokens fresh = tokens("mfa", now());
+        callbackFor(second, fresh);
+        shortest.doFilter(request, response, filterChain);
+        followRedirect(second, fresh);
+        shortest.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(any(ServletRequest.class), any(ServletResponse.class));
+        verify(mockSession, times(1)).stepUp(any());
+    }
+
+    @Test
+    public void theSameExpiredSignInComingBackFailsInsteadOfLooping() throws Exception {
+        KindeStepUpFilter shortest = new KindeStepUpFilter();
+        shortest.init(config("mfa", "30"));
+        KindeTokens expired = tokens("mfa", now() - 31);
+        followRedirect(sent("", "mfa", 30, now() - 32), expired);
+        AuthorizationUrl second = sent("", "mfa", 30, now());
+        when(mockSession.stepUp(any())).thenReturn(second);
+        shortest.doFilter(request, response, filterChain);
+
+        // Kinde did not prompt (for example because its clock is behind): same sign-in again
+        callbackFor(second, expired);
+        assertThrows(ServletException.class, () -> shortest.doFilter(request, response, filterChain));
+
+        verify(mockSession, times(1)).stepUp(any());
+        verifyNoSignInWritten();
+    }
+
     @Test
     public void aPositiveMaxAgeIsStrictEvenForAVerificationMadeAfterTheRequest() throws Exception {
         callbackFor(sent("", "mfa", 300, now() - 400), tokens("mfa", now() - 350));
