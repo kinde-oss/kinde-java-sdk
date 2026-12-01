@@ -336,4 +336,32 @@ public class KindeStepUpServletTest {
         verify(session).setAttribute(eq(AUTHORIZATION_URL), consumed.capture());
         assertNull(consumed.getValue().getState());
     }
+
+    @Test
+    public void aPositiveMaxAgeIsStrict() throws Exception {
+        long now = System.currentTimeMillis() / 1000;
+        callbackFor(new AuthorizationUrl(new URL("http://test.kinde.com/oauth2/auth"), null,
+                "state-123", "mfa", 300, now - 400), tokensWith("mfa", now - 350));
+
+        assertThrows(ServletException.class,
+                () -> servlet.doGet(request, response, KindeAuthenticationAction.STEP_UP));
+        verify(session, never()).setAttribute(eq(KINDE_TOKENS), any());
+    }
+
+    @Test
+    public void aSignInThatExpiredInFlightRestartsTheStepUp() throws Exception {
+        long now = System.currentTimeMillis() / 1000;
+        callbackFor(new AuthorizationUrl(new URL("http://test.kinde.com/oauth2/auth"), null,
+                "state-123", "mfa", 300, now - 10), tokensWith("mfa", now - 305));
+        AuthorizationUrl restarted = new AuthorizationUrl(
+                new URL("http://test.kinde.com/oauth2/auth"), null, "state-456", "mfa", 300);
+        when(mockSession.stepUp(any())).thenReturn(restarted);
+
+        servlet.doGet(request, response, KindeAuthenticationAction.STEP_UP);
+
+        verify(session).setAttribute(AUTHORIZATION_URL, restarted);
+        verify(response).sendRedirect("http://test.kinde.com/oauth2/auth");
+        verify(session, never()).setAttribute(eq(KINDE_TOKENS), any());
+        verify(session, never()).setAttribute(eq(KINDE_AUTHENTICATION), any());
+    }
 }

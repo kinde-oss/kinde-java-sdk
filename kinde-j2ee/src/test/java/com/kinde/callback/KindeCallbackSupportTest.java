@@ -1,6 +1,7 @@
 package com.kinde.callback;
 
 import com.kinde.authorization.AuthorizationUrl;
+import com.kinde.callback.KindeCallbackSupport.CallbackResult;
 import com.kinde.stepup.AuthenticationContext;
 import com.kinde.token.KindeTokens;
 import org.junit.Test;
@@ -13,8 +14,7 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
 
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -63,25 +63,47 @@ public class KindeCallbackSupportTest {
     public void theClockIsReadOnceForBothAges() throws Exception {
         // Sent at 1000, verified at 1000, checked at 1005. Reading the clock a second time
         // (1006) for the authentication's age would reject this valid verification.
-        boolean met = KindeCallbackSupport.callbackMeets(
+        CallbackResult result = KindeCallbackSupport.checkCallback(
                 tokens("mfa", 1_000L), "mfa", 0, pending(0, 1_000L), true, new TickingClock(1_005L));
 
-        assertTrue(met);
+        assertEquals(CallbackResult.MET, result);
     }
 
     @Test
     public void anAuthenticationFromBeforeTheRequestStillFails() throws Exception {
-        boolean met = KindeCallbackSupport.callbackMeets(
+        CallbackResult result = KindeCallbackSupport.checkCallback(
                 tokens("mfa", 990L), "mfa", 0, pending(0, 1_000L), true, new TickingClock(1_005L));
 
-        assertFalse(met);
+        assertEquals(CallbackResult.UNMET, result);
     }
 
     @Test
     public void theRequiredContextIsStillChecked() throws Exception {
-        boolean met = KindeCallbackSupport.callbackMeets(
+        CallbackResult result = KindeCallbackSupport.checkCallback(
                 tokens(null, 1_002L), "mfa", 0, pending(0, 1_000L), true, new TickingClock(1_005L));
 
-        assertFalse(met);
+        assertEquals(CallbackResult.UNMET, result);
+    }
+
+    private static CallbackResult check(String acr, long authTime, int maxAge, long requestedAt, long now) throws Exception {
+        return KindeCallbackSupport.checkCallback(
+                tokens(acr, authTime), "mfa", maxAge, pending(maxAge, requestedAt), true, new TickingClock(now));
+    }
+
+    @Test
+    public void aPositiveMaxAgeIsStrict() throws Exception {
+        assertEquals(CallbackResult.MET, check("mfa", 1_000L, 300, 900L, 1_300L));
+        // Verified after the request, but too long ago
+        assertEquals(CallbackResult.UNMET, check("mfa", 1_000L, 300, 900L, 1_301L));
+    }
+
+    @Test
+    public void onlyASignInThatWasRecentEnoughWhenSentExpiresInFlight() throws Exception {
+        // 300 old when sent, 301 at the callback
+        assertEquals(CallbackResult.EXPIRED_IN_FLIGHT, check("mfa", 1_000L, 300, 1_300L, 1_301L));
+        // Already 301 old when sent, as it is for a restarted request
+        assertEquals(CallbackResult.UNMET, check("mfa", 1_000L, 300, 1_301L, 1_302L));
+        // Too weak: asking again for the age would not help
+        assertEquals(CallbackResult.UNMET, check(null, 1_000L, 300, 1_300L, 1_301L));
     }
 }

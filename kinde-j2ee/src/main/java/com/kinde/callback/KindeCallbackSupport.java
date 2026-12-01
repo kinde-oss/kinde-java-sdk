@@ -9,11 +9,14 @@ import com.kinde.exceptions.KindeCallbackException;
 import com.kinde.exceptions.StepUpNotSupportedException;
 import com.kinde.session.KindeRequestParameters;
 import com.kinde.stepup.AcrValue;
+import com.kinde.stepup.AuthenticationContext;
 import com.kinde.token.KindeTokens;
 import com.kinde.stepup.StepUpRequest;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -93,60 +96,89 @@ public final class KindeCallbackSupport {
         }
     }
 
-    /**
-     * Checks that the tokens from a step-up callback meet the requirement of the request it
-     * answers. Does nothing for an ordinary sign-in (a request without {@code acr_values} or
-     * {@code max_age}). {@code auth_time} is trusted only when the environment advertises
-     * step-up, the same rule the step-up filter uses.
-     *
-     * @throws ServletException if the requirement is not met; the tokens must not be stored
-     */
-    public static void requireStepUpMet(KindeClientSession session, KindeTokens tokens, AuthorizationUrl pending)
-            throws ServletException {
-        if (pending == null || (pending.getAcrValues() == null && pending.getMaxAge() == null)) {
-            return;
-        }
-        boolean trustAuthTime = pending.getMaxAge() != null && session.isStepUpSupported();
-        if (!callbackMeets(tokens, pending.getAcrValues(), pending.getMaxAge(), pending, trustAuthTime)) {
-            throw new ServletException("Step-up authentication completed, but the new tokens do not meet the requirement: acr_values="
-                    + pending.getAcrValues() + ", max_age=" + pending.getMaxAge());
-        }
+    /** How the tokens from a callback compare with a step-up requirement. */
+    public enum CallbackResult {
+        /** The requirement is met. */
+        MET,
+        /**
+         * The sign-in was recent enough when the request was sent, so Kinde had no reason to
+         * prompt, but it became too old before the callback arrived. Starting the step-up again
+         * makes Kinde prompt. A sign-in gives this result at most once: the restarted request is
+         * sent when that sign-in is already too old.
+         */
+        EXPIRED_IN_FLIGHT,
+        /** The requirement is not met, and asking again would not change that. */
+        UNMET
+    }
+
+    /** Whether the request asked for a step-up, that is for {@code acr_values} or {@code max_age}. */
+    public static boolean hasRequirement(AuthorizationUrl pending) {
+        return pending != null && (pending.getAcrValues() != null || pending.getMaxAge() != null);
     }
 
     /**
-     * Whether the tokens from a callback meet a step-up requirement.
-     *
-     * <p>An authentication performed after the request was sent is fresh for it, so
-     * {@code max_age} is measured against the larger of {@code max_age} and the time since the
-     * request (see {@link AuthorizationUrl#effectiveMaxAge}). Without that, {@code max_age=0}
-     * would reject the user's fresh verification because the callback arrives a moment later.
+     * Compares the tokens from a callback with a step-up requirement. Must be called before
+     * anything from the callback is stored. A positive {@code max_age} is checked strictly; for
+     * {@code max_age=0} see {@link AuthorizationUrl#effectiveMaxAge(Integer, Long, long)}.
      *
      * @param acrValues the required context, or null
      * @param maxAge the required maximum age in seconds, or null
      * @param pending the request the callback answers, used for the time it was sent
      * @param trustAuthTime whether {@code auth_time} can be trusted (step-up supported)
      */
-    public static boolean callbackMeets(KindeTokens tokens, String acrValues, Integer maxAge,
-                                        AuthorizationUrl pending, boolean trustAuthTime) {
-        return callbackMeets(tokens, acrValues, maxAge, pending, trustAuthTime, Clock.systemUTC());
+    public static CallbackResult checkCallback(KindeTokens tokens, String acrValues, Integer maxAge,
+                                               AuthorizationUrl pending, boolean trustAuthTime) {
+        return checkCallback(tokens, acrValues, maxAge, pending, trustAuthTime, Clock.systemUTC());
     }
 
     /**
-     * Same as {@link #callbackMeets(KindeTokens, String, Integer, AuthorizationUrl, boolean)},
-     * reading the time from {@code clock}. The clock is read once, and that one instant is
-     * used both for the allowed age and for the authentication's age.
+     * Same as {@link #checkCallback(KindeTokens, String, Integer, AuthorizationUrl, boolean)},
+     * reading the time from {@code clock}. The clock is read once.
      */
-    public static boolean callbackMeets(KindeTokens tokens, String acrValues, Integer maxAge,
-                                        AuthorizationUrl pending, boolean trustAuthTime, Clock clock) {
+    public static CallbackResult checkCallback(KindeTokens tokens, String acrValues, Integer maxAge,
+                                               AuthorizationUrl pending, boolean trustAuthTime, Clock clock) {
         if (tokens == null) {
-            return false;
+            return CallbackResult.UNMET;
         }
         Instant now = clock.instant();
-        Integer allowedAge = AuthorizationUrl.effectiveMaxAge(
-                maxAge, pending == null ? null : pending.getRequestedAt(), now.getEpochSecond());
+        Long requestedAt = pending == null ? null : pending.getRequestedAt();
+        Integer allowedAge = AuthorizationUrl.effectiveMaxAge(maxAge, requestedAt, now.getEpochSecond());
         AcrValue requiredAcr = AcrValue.strongest(acrValues).orElse(null);
-        return tokens.getAuthenticationContext(trustAuthTime)
-                .satisfies(requiredAcr, allowedAge, Clock.fixed(now, ZoneOffset.UTC), 0);
+        AuthenticationContext context = tokens.getAuthenticationContext(trustAuthTime);
+        if (context.satisfies(requiredAcr, allowedAge, Clock.fixed(now, ZoneOffset.UTC), 0)) {
+            return CallbackResult.MET;
+        }
+        Long authTime = context.getAuthTime().orElse(null);
+        boolean expiredInFlight = maxAge != null && maxAge > 0
+                && requestedAt != null && authTime != null
+                && context.satisfies(requiredAcr, null)
+                && authTime <= requestedAt
+                && requestedAt - authTime <= maxAge;
+        return expiredInFlight ? CallbackResult.EXPIRED_IN_FLIGHT : CallbackResult.UNMET;
+    }
+
+    /** The exception for a callback whose tokens do not meet the requirement. */
+    public static ServletException unmetRequirement(String acrValues, Integer maxAge) {
+        return new ServletException("Step-up authentication completed, but the new tokens do not meet the requirement: acr_values="
+                + acrValues + ", max_age=" + maxAge);
+    }
+
+    /**
+     * A query parameter of the pending request's URL, or null. Used to carry values such as
+     * {@code org_code} over to a restarted request, since the callback does not repeat them.
+     */
+    public static String pendingParameter(AuthorizationUrl pending, String name) {
+        String query = pending == null || pending.getUrl() == null ? null : pending.getUrl().getQuery();
+        if (query == null) {
+            return null;
+        }
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0 && name.equals(URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8))) {
+                return URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+            }
+        }
+        return null;
     }
 
     /**
@@ -183,7 +215,7 @@ public final class KindeCallbackSupport {
             StringBuilder kept = new StringBuilder();
             for (String pair : params.split("&")) {
                 String name = pair.contains("=") ? pair.substring(0, pair.indexOf('=')) : pair;
-                String decoded = java.net.URLDecoder.decode(name, java.nio.charset.StandardCharsets.UTF_8).trim();
+                String decoded = URLDecoder.decode(name, StandardCharsets.UTF_8).trim();
                 if (decoded.isEmpty() || STEP_UP_CONTROLLED.contains(decoded.toLowerCase(java.util.Locale.ROOT))) {
                     continue;
                 }

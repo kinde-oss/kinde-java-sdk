@@ -24,8 +24,8 @@ public class AuthorizationUrl {
     /** The {@code max_age} sent with the request, or null if none (step-up authentication). */
     private final Integer maxAge;
     /**
-     * When the request was built, in seconds since the epoch. An authentication performed after
-     * this moment is fresh for this request, whatever its {@code max_age}.
+     * When the request was built, in seconds since the epoch. With {@code max_age=0} the user
+     * must authenticate after this moment.
      */
     private final Long requestedAt;
 
@@ -52,33 +52,30 @@ public class AuthorizationUrl {
     }
 
     /**
-     * The {@code max_age} a callback for this request must meet, at {@code nowEpochSeconds}.
-     * An authentication performed after the request was sent is fresh for it, so the allowed
-     * age is never less than the time since the request: with {@code max_age=0} the user's
-     * fresh verification still passes when the callback arrives a few seconds later.
+     * The age, in seconds, a callback for this request may allow at {@code nowEpochSeconds}.
      *
-     * @return the allowed age in seconds, or null when the request has no {@code max_age}
+     * @return the allowed age, or null when the request has no {@code max_age}
+     * @see #effectiveMaxAge(Integer, Long, long)
      */
     public Integer effectiveMaxAge(long nowEpochSeconds) {
         return effectiveMaxAge(maxAge, requestedAt, nowEpochSeconds);
     }
 
     /**
-     * The larger of {@code maxAge} and the time since {@code requestedAt}.
+     * The age a callback may allow. A positive {@code maxAge} is returned unchanged. For
+     * {@code max_age=0}, which asks for a fresh verification, it is the time since the request:
+     * the callback always arrives a moment after the user verifies, and an authentication from
+     * before the request is still too old.
      *
      * @param maxAge the required maximum age in seconds, or null for none
      * @param requestedAt when the request was sent, in seconds since the epoch, or null if unknown
      * @return the allowed age in seconds, or null when {@code maxAge} is null
      */
     public static Integer effectiveMaxAge(Integer maxAge, Long requestedAt, long nowEpochSeconds) {
-        if (maxAge == null) {
-            return null;
-        }
-        if (requestedAt == null) {
+        if (maxAge == null || maxAge != 0 || requestedAt == null) {
             return maxAge;
         }
-        long sinceRequest = Math.max(0L, nowEpochSeconds - requestedAt);
-        return (int) Math.min(Integer.MAX_VALUE, Math.max(maxAge.longValue(), sinceRequest));
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, nowEpochSeconds - requestedAt));
     }
 
     /**

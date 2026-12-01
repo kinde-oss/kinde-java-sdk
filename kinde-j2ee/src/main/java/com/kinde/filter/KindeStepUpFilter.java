@@ -18,7 +18,7 @@ import static com.kinde.constants.KindeJ2eeConstants.MAX_AGE;
  * sign-in (step-up authentication, RFC 9470).
  *
  * <p>Configure the requirement with the {@code acr_values} ({@code mfa} or {@code phr}) and/or
- * {@code max_age} (seconds) init parameters:
+ * {@code max_age} (seconds, at least {@value #MIN_MAX_AGE_SECONDS}) init parameters:
  *
  * <pre>{@code
  * <filter>
@@ -37,6 +37,9 @@ import static com.kinde.constants.KindeJ2eeConstants.MAX_AGE;
  */
 public class KindeStepUpFilter extends KindeAuthenticationFilter {
 
+    /** The smallest {@code max_age} this filter accepts, in seconds. */
+    public static final int MIN_MAX_AGE_SECONDS = 30;
+
     private String acrValues;
     private Integer maxAge;
 
@@ -53,10 +56,11 @@ public class KindeStepUpFilter extends KindeAuthenticationFilter {
         if (this.acrValues == null && this.maxAge == null) {
             throw new ServletException("KindeStepUpFilter requires the acr_values and/or max_age init parameter");
         }
-        if (this.maxAge != null && this.maxAge == 0) {
-            // No session is ever "0 seconds old", so every request would redirect to Kinde
-            throw new ServletException("KindeStepUpFilter cannot use max_age=0: no request would ever pass. "
-                    + "Use a short window such as 60, or KindeStepUpServlet for a one-off verification");
+        if (this.maxAge != null && this.maxAge < MIN_MAX_AGE_SECONDS) {
+            // The sign-in would be too old again by the time the user is back on the page, so
+            // a successful step-up would start the next one
+            throw new ServletException("KindeStepUpFilter requires max_age to be at least " + MIN_MAX_AGE_SECONDS
+                    + " seconds, got " + this.maxAge + ". Use KindeStepUpServlet with max_age=0 for a one-off verification");
         }
     }
 

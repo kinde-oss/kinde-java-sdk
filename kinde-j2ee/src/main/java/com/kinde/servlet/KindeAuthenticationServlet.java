@@ -82,12 +82,28 @@ public class KindeAuthenticationServlet extends HttpServlet {
                 KindeTokens kindeTokens = kindeClientSession.retrieveTokens();
                 // A step-up callback succeeds only if the new tokens meet what was asked for;
                 // otherwise nothing is stored and the existing session is kept
-                try {
-                    KindeCallbackSupport.requireStepUpMet(kindeClientSession, kindeTokens, authorizationUrl);
-                } catch (ServletException unmet) {
-                    // The answer has arrived: the same callback cannot be replayed
-                    req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl.consumed());
-                    throw unmet;
+                if (KindeCallbackSupport.hasRequirement(authorizationUrl)) {
+                    String acrValues = authorizationUrl.getAcrValues();
+                    Integer maxAge = authorizationUrl.getMaxAge();
+                    KindeCallbackSupport.CallbackResult result = KindeCallbackSupport.checkCallback(
+                            kindeTokens, acrValues, maxAge, authorizationUrl, kindeClientSession.isStepUpSupported());
+                    if (result != KindeCallbackSupport.CallbackResult.MET) {
+                        // The answer has arrived: the same callback cannot be replayed
+                        req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl.consumed());
+                    }
+                    if (result == KindeCallbackSupport.CallbackResult.UNMET) {
+                        throw KindeCallbackSupport.unmetRequirement(acrValues, maxAge);
+                    }
+                    if (result == KindeCallbackSupport.CallbackResult.EXPIRED_IN_FLIGHT) {
+                        AuthorizationUrl restarted = KindeCallbackSupport.startStepUp(
+                                createKindeClientSession(req,
+                                        KindeCallbackSupport.pendingParameter(authorizationUrl, ORG_CODE),
+                                        KindeCallbackSupport.pendingParameter(authorizationUrl, LANG)),
+                                acrValues, String.valueOf(maxAge));
+                        req.getSession().setAttribute(AUTHORIZATION_URL, restarted);
+                        resp.sendRedirect(restarted.getUrl().toString());
+                        return;
+                    }
                 }
                 req.getSession().setAttribute(KINDE_TOKENS,kindeTokens);
                 req.getSession().setAttribute(ACCESS_TOKEN,kindeTokens.getAccessToken());
@@ -149,13 +165,17 @@ public class KindeAuthenticationServlet extends HttpServlet {
     }
 
     private static KindeClientSession createKindeClientSession(HttpServletRequest req) {
+        return createKindeClientSession(req, req.getParameter(ORG_CODE), req.getParameter(LANG));
+    }
+
+    private static KindeClientSession createKindeClientSession(HttpServletRequest req, String orgCode, String lang) {
         return KindeSingleton
                 .getInstance()
                 .getKindeClientBuilder()
                 .redirectUri(req.getRequestURL().toString())
                 .grantType(AuthorizationType.CODE)
-                .orgCode(req.getParameter(ORG_CODE))
-                .lang(req.getParameter(LANG))
+                .orgCode(orgCode)
+                .lang(lang)
                 .scopes(SCOPE)
                 .build()
                 .clientSession();

@@ -266,6 +266,8 @@ KindeTokens tokens = kindeClient.initClientSession(req.getParameter("code"), pen
   <init-param><param-name>max_age</param-name><param-value>300</param-value></init-param>
 </filter>
 ```
+The filter's `max_age` must be at least 30 seconds; a smaller value fails at startup. For a one-off fresh verification, use the servlet with `max_age=0`.
+
 When Kinde answers with an error, both throw a `ServletException` whose root cause is the typed exception (also set as the `kindeCallbackError` request attribute), so it can be mapped with an `<error-page>`:
 ```xml
 <error-page>

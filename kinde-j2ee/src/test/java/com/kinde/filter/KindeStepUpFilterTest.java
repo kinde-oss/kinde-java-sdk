@@ -47,6 +47,7 @@ public class KindeStepUpFilterTest {
     private HttpSession session;
     private FilterChain filterChain;
     private KindeClientSession mockSession;
+    private KindeClientBuilder mockBuilder;
     private MockedStatic<KindeSingleton> kindeSingletonStatic;
 
     @Before
@@ -59,7 +60,7 @@ public class KindeStepUpFilterTest {
         session = mock(HttpSession.class);
         filterChain = mock(FilterChain.class);
 
-        KindeClientBuilder mockBuilder = mock(KindeClientBuilder.class);
+        mockBuilder = mock(KindeClientBuilder.class);
         KindeClient mockClient = mock(KindeClient.class);
         mockSession = mock(KindeClientSession.class);
 
@@ -315,88 +316,133 @@ public class KindeStepUpFilterTest {
         assertNull(consumed.getValue().getState());
     }
 
-    @Test
-    public void aShortMaxAgeAcceptsAVerificationMadeAfterTheRequest() throws Exception {
-        KindeStepUpFilter strict = new KindeStepUpFilter();
-        strict.init(config("mfa", "1"));
-        // Sent 10 seconds ago; the user verified 3 seconds ago; the callback arrives now
-        AuthorizationUrl pending = new AuthorizationUrl(new URL("http://test.kinde.com/oauth2/auth"), null,
-                "state-123", "mfa", 1, now() - 10);
-        KindeTokens fresh = tokens("mfa", now() - 3);
+    private void callbackFor(AuthorizationUrl pending, KindeTokens tokens) {
         when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(pending);
         when(request.getParameter("code")).thenReturn("authCode");
         when(request.getParameter("state")).thenReturn("state-123");
-        when(mockSession.isStepUpSupported()).thenReturn(true);
-        when(mockSession.retrieveTokens()).thenReturn(fresh);
+        when(mockSession.retrieveTokens()).thenReturn(tokens);
         when(mockSession.retrieveUserInfo()).thenReturn(mock(UserInfo.class));
+    }
 
-        strict.doFilter(request, response, filterChain);
+    private static AuthorizationUrl sent(String query, String acr, Integer maxAge, long requestedAt) throws Exception {
+        return new AuthorizationUrl(new URL("http://test.kinde.com/oauth2/auth" + query), null,
+                "state-123", acr, maxAge, requestedAt);
+    }
 
-        verify(session).setAttribute(KINDE_TOKENS, fresh);
-        verify(response).sendRedirect("/private/transfer");
-
-        // Follow the redirect: the page is reached with the sign-in that was just checked,
-        // although it is already older than max_age=1
-        ArgumentCaptor<Object> authentication = ArgumentCaptor.forClass(Object.class);
-        verify(session).setAttribute(eq(KINDE_AUTHENTICATION), authentication.capture());
-        ArgumentCaptor<Object> grant = ArgumentCaptor.forClass(Object.class);
-        verify(session).setAttribute(eq(KINDE_STEP_UP_GRANT), grant.capture());
-        AuthorizationUrl consumed = pending.consumed();
-        Object stored = authentication.getValue();
-        Object pass = grant.getValue();
-        when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(consumed);
-        when(session.getAttribute(KINDE_AUTHENTICATION)).thenReturn(stored);
-        when(session.getAttribute(KINDE_STEP_UP_GRANT)).thenReturn(pass);
-        HttpServletRequest redirected = mock(HttpServletRequest.class);
-        when(redirected.getSession()).thenReturn(session);
-        when(redirected.getRequestURI()).thenReturn("/private/transfer");
-        when(redirected.getRequestURL()).thenReturn(new StringBuffer("http://localhost/private/transfer"));
-
-        strict.doFilter(redirected, response, filterChain);
-
-        verify(filterChain).doFilter(any(ServletRequest.class), any(ServletResponse.class));
-        verify(session).removeAttribute(KINDE_STEP_UP_GRANT);
-        verify(mockSession, never()).stepUp(any());
-
-        // The pass is used up: the next request is checked against max_age=1 again
-        when(session.getAttribute(KINDE_STEP_UP_GRANT)).thenReturn(null);
-        when(mockSession.stepUp(any())).thenReturn(url("state-789"));
-
-        strict.doFilter(redirected, response, filterChain);
-
-        verify(mockSession).stepUp(any());
+    private void verifyNoSignInWritten() {
+        for (String attribute : new String[]{KINDE_TOKENS, KINDE_AUTHENTICATION, AUTHENTICATED_USER,
+                com.kinde.constants.KindeConstants.ACCESS_TOKEN, com.kinde.constants.KindeConstants.ID_TOKEN,
+                com.kinde.constants.KindeConstants.REFRESH_TOKEN}) {
+            verify(session, never()).setAttribute(eq(attribute), any());
+        }
     }
 
     @Test
-    public void aStepUpPassOnlyWorksForItsOwnPageAndSignIn() throws Exception {
-        signedInWith(tokens("mfa", now() - 3600));
-        // A pass for another page is discarded, not used
-        when(session.getAttribute(KINDE_STEP_UP_GRANT)).thenReturn(new Object());
-        when(mockSession.isStepUpSupported()).thenReturn(true);
-        when(mockSession.stepUp(any())).thenReturn(url("state-456"));
+    public void theSmallestAcceptedMaxAgeIsThirtySeconds() throws Exception {
+        for (String tooSmall : new String[]{"0", "1", "29"}) {
+            assertThrows(ServletException.class, () -> new KindeStepUpFilter().init(config("mfa", tooSmall)));
+        }
+        new KindeStepUpFilter().init(config("mfa", "30"));
+        new KindeStepUpFilter().init(config("mfa", null));
+    }
+
+    @Test
+    public void anAcceptedCallbackReachesThePageAfterTheRedirect() throws Exception {
+        KindeStepUpFilter shortest = new KindeStepUpFilter();
+        shortest.init(config("mfa", "30"));
+        AuthorizationUrl pending = sent("", "mfa", 30, now() - 10);
+        callbackFor(pending, tokens("mfa", now() - 3));
+
+        shortest.doFilter(request, response, filterChain);
+
+        verify(response).sendRedirect("/private/transfer");
+        ArgumentCaptor<Object> stored = ArgumentCaptor.forClass(Object.class);
+        verify(session).setAttribute(eq(KINDE_AUTHENTICATION), stored.capture());
+        Object authentication = stored.getValue();
+        AuthorizationUrl consumed = pending.consumed();
+        when(session.getAttribute(KINDE_AUTHENTICATION)).thenReturn(authentication);
+        when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(consumed);
+        when(request.getParameter("code")).thenReturn(null);
+        when(request.getParameter("state")).thenReturn(null);
+
+        shortest.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(any(ServletRequest.class), any(ServletResponse.class));
+        verify(mockSession, never()).stepUp(any());
+    }
+
+    @Test
+    public void aPositiveMaxAgeIsStrictEvenForAVerificationMadeAfterTheRequest() throws Exception {
+        callbackFor(sent("", "mfa", 300, now() - 400), tokens("mfa", now() - 350));
+
+        assertThrows(ServletException.class, () -> filter.doFilter(request, response, filterChain));
+
+        verifyNoSignInWritten();
+    }
+
+    @Test
+    public void aSignInThatExpiredInFlightRestartsTheStepUpOnce() throws Exception {
+        // 295 seconds old when the request was sent, so Kinde did not prompt; 305 now
+        long authTime = now() - 305;
+        callbackFor(sent("?org_code=org_1&lang=fr", "mfa", 300, now() - 10), tokens("mfa", authTime));
+        AuthorizationUrl restarted = url("state-456");
+        when(mockSession.stepUp(any())).thenReturn(restarted);
 
         filter.doFilter(request, response, filterChain);
 
-        verify(session).removeAttribute(KINDE_STEP_UP_GRANT);
-        verify(filterChain, never()).doFilter(any(ServletRequest.class), any(ServletResponse.class));
-        verify(mockSession).stepUp(any());
+        verifyNoSignInWritten();
+        verify(session).setAttribute(AUTHORIZATION_URL, restarted);
+        verify(response).sendRedirect("http://test.kinde.com/oauth2/auth");
+        // The organisation and language of the first request are kept
+        verify(mockBuilder).orgCode("org_1");
+        verify(mockBuilder).lang("fr");
+
+        // The same sign-in coming back for the restarted request fails instead of looping
+        AuthorizationUrl second = sent("", "mfa", 300, now());
+        when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(second);
+
+        assertThrows(ServletException.class, () -> filter.doFilter(request, response, filterChain));
+
+        verify(mockSession, times(1)).stepUp(any());
+        verifyNoSignInWritten();
     }
 
     @Test
-    public void aShortMaxAgeStillRejectsAnAuthenticationFromBeforeTheRequest() throws Exception {
-        KindeStepUpFilter strict = new KindeStepUpFilter();
-        strict.init(config("mfa", "1"));
-        AuthorizationUrl pending = new AuthorizationUrl(new URL("http://test.kinde.com/oauth2/auth"), null,
-                "state-123", "mfa", 1, now() - 10);
-        when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(pending);
-        when(request.getParameter("code")).thenReturn("authCode");
-        when(request.getParameter("state")).thenReturn("state-123");
-        when(mockSession.isStepUpSupported()).thenReturn(true);
-        KindeTokens stale = tokens("mfa", now() - 60);
-        when(mockSession.retrieveTokens()).thenReturn(stale);
+    public void aLoginFilterRejectsAStepUpCallbackThatMissesThePendingRequirement() throws Exception {
+        // Started by KindeStepUpServlet, received by a login filter mapped over its URL
+        callbackFor(sent("", "mfa", null, now() - 5), tokens(null, now() - 2));
 
-        assertThrows(ServletException.class, () -> strict.doFilter(request, response, filterChain));
-        verify(session, never()).setAttribute(eq(KINDE_TOKENS), any());
+        assertThrows(ServletException.class,
+                () -> new KindeLoginFilter().doFilter(request, response, filterChain));
+
+        verifyNoSignInWritten();
+        verify(response, never()).sendRedirect(anyString());
+        ArgumentCaptor<AuthorizationUrl> consumed = ArgumentCaptor.forClass(AuthorizationUrl.class);
+        verify(session).setAttribute(eq(AUTHORIZATION_URL), consumed.capture());
+        assertNull(consumed.getValue().getState());
+    }
+
+    @Test
+    public void aLoginFilterHonoursAPendingMaxAgeZero() throws Exception {
+        callbackFor(sent("", null, 0, now() - 5), tokens(null, now() - 60));
+
+        assertThrows(ServletException.class,
+                () -> new KindeLoginFilter().doFilter(request, response, filterChain));
+        verifyNoSignInWritten();
+
+        KindeTokens fresh = tokens(null, now() - 2);
+        callbackFor(sent("", null, 0, now() - 5), fresh);
+        new KindeLoginFilter().doFilter(request, response, filterChain);
+        verify(session).setAttribute(KINDE_TOKENS, fresh);
+    }
+
+    @Test
+    public void aStepUpFilterAlsoChecksAStrongerPendingRequirement() throws Exception {
+        // The filter needs mfa; the request that is being answered asked for phr
+        callbackFor(sent("", "phr", null, now() - 5), tokens("mfa", now() - 2));
+
+        assertThrows(ServletException.class, () -> filter.doFilter(request, response, filterChain));
+        verifyNoSignInWritten();
     }
 
     @Test
