@@ -17,6 +17,7 @@ import com.kinde.exceptions.StepUpNotSupportedException;
 import com.kinde.stepup.AcrValue;
 import com.kinde.stepup.StepUp;
 import com.kinde.stepup.StepUpRequest;
+import com.kinde.stepup.StepUpSupport;
 import com.kinde.token.KindeTokens;
 import com.kinde.token.KindeTokenFactoryImpl;
 import com.kinde.token.KindeToken;
@@ -35,6 +36,7 @@ import com.nimbusds.oauth2.sdk.id.State;
 import com.nimbusds.oauth2.sdk.pkce.CodeChallengeMethod;
 import com.nimbusds.oauth2.sdk.pkce.CodeVerifier;
 import com.nimbusds.openid.connect.sdk.Prompt;
+import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
@@ -305,14 +307,20 @@ public class KindeClientSessionImpl implements KindeClientSession {
             throw new IllegalArgumentException("stepUp requires acr values, a max age, or both");
         }
 
-        // Kinde ignores acr_values and max_age unless the environment advertises step-up.
-        // Sending them anyway would bring the user back unchanged, and a guard that asks
-        // again would redirect in a loop.
-        if (!isStepUpSupported()) {
+        // Sending what Kinde does not act on would fail, or bring the user back unchanged and
+        // let a guard that asks again redirect in a loop
+        StepUpSupport support = stepUpSupport();
+        if (!support.maxAge()) {
             throw new StepUpNotSupportedException(
-                    "Step-up authentication is not supported on this Kinde environment: its discovery "
-                            + "document has no acr_values_supported, so acr_values and max_age would be ignored. "
-                            + "To force a fresh sign-in there, start a login with prompt=login.");
+                    "Step-up authentication is turned off on this Kinde environment: its discovery document lists "
+                            + "neither acr_values_supported nor the acr, amr and auth_time claims, so acr_values and "
+                            + "max_age would be ignored. To force a fresh sign-in there, start a login with prompt=login.");
+        }
+        if (acrValues != null && !support.acrValues()) {
+            throw new StepUpNotSupportedException(
+                    "acr_values is not included in the plan of this Kinde business: its discovery document has no "
+                            + "acr_values_supported. Request only max_age, which works on every plan, or upgrade the "
+                            + "plan (the discovery document can take up to an hour to show an upgrade).");
         }
 
         if (acrValues != null) {
@@ -326,9 +334,9 @@ public class KindeClientSessionImpl implements KindeClientSession {
     }
 
     @Override
-    public boolean isStepUpSupported() {
-        List<?> acrs = this.oidcMetaData.getOpMetadata().getACRs();
-        return acrs != null && !acrs.isEmpty();
+    public StepUpSupport stepUpSupport() {
+        OIDCProviderMetadata metadata = this.oidcMetaData.getOpMetadata();
+        return StepUpSupport.fromDiscovery(metadata.getACRs(), metadata.getClaims());
     }
 
     @Override

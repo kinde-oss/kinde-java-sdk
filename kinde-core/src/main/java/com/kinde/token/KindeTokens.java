@@ -24,8 +24,8 @@ public class KindeTokens {
      * step-up when it returns false. Refreshing tokens never changes the answer. A token whose
      * signature could not be verified gives an empty context, which meets no requirement.
      *
-     * @param trustAuthTime pass {@code KindeClientSession.isStepUpSupported()}. Without step-up
-     *        support {@code auth_time} may be the token's issue time, so it is left out and no
+     * @param trustAuthTime pass {@code KindeClientSession.isMaxAgeSupported()}. When false,
+     *        {@code auth_time} may be the token's issue time, so it is left out and no
      *        {@code max_age} requirement is met.
      */
     public AuthenticationContext getAuthenticationContext(boolean trustAuthTime) {

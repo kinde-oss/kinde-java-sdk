@@ -80,7 +80,7 @@ public class KindeStepUpFilterTest {
         when(request.getRequestURL()).thenReturn(new StringBuffer("http://localhost/private/transfer"));
         when(singleton.getKindeClient()).thenReturn(mockClient);
         when(mockClient.initClientSession(anyString(), any())).thenReturn(mockSession);
-        when(mockSession.isStepUpSupported()).thenReturn(true);
+        when(mockSession.isMaxAgeSupported()).thenReturn(true);
         when(request.getSession()).thenReturn(session);
     }
 
@@ -133,7 +133,7 @@ public class KindeStepUpFilterTest {
     @Test
     public void tokensOfAnotherUserNeverSatisfyTheRequirement() throws Exception {
         signedInWith(principal("kp_2"), tokens("phr", now() - 10));
-        when(mockSession.isStepUpSupported()).thenReturn(true);
+        when(mockSession.isMaxAgeSupported()).thenReturn(true);
         when(mockSession.stepUp(any())).thenReturn(url("state-456"));
 
         filter.doFilter(request, response, filterChain);
@@ -145,7 +145,7 @@ public class KindeStepUpFilterTest {
     @Test
     public void principalAndTokensAreReadOncePerRequest() throws Exception {
         signedInWith(tokens("phr", now() - 10));
-        when(mockSession.isStepUpSupported()).thenReturn(true);
+        when(mockSession.isMaxAgeSupported()).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
 
@@ -163,7 +163,7 @@ public class KindeStepUpFilterTest {
         signedInWith(checked, tokens("phr", now() - 10));
         KindePrincipal older = principal("kp_1");
         when(session.getAttribute(AUTHENTICATED_USER)).thenReturn(older);
-        when(mockSession.isStepUpSupported()).thenReturn(true);
+        when(mockSession.isMaxAgeSupported()).thenReturn(true);
 
         filter.doFilter(request, response, filterChain);
 
@@ -585,10 +585,10 @@ public class KindeStepUpFilterTest {
     }
 
     @Test
-    public void withoutStepUpSupportAuthTimeIsNotTrusted() throws Exception {
+    public void withoutMaxAgeSupportAuthTimeIsNotTrusted() throws Exception {
         KindeStepUpFilter maxAgeOnly = new KindeStepUpFilter();
         maxAgeOnly.init(config(null, "300"));
-        when(mockSession.isStepUpSupported()).thenReturn(false);
+        when(mockSession.isMaxAgeSupported()).thenReturn(false);
         when(mockSession.stepUp(any())).thenThrow(new StepUpNotSupportedException("not supported"));
         signedInWith(tokens(null, now() - 10));
 
@@ -599,13 +599,13 @@ public class KindeStepUpFilterTest {
     }
 
     @Test
-    public void stepUpSupportIsReadFromDiscoveryOnce() throws Exception {
+    public void maxAgeSupportIsReadFromDiscoveryOnce() throws Exception {
         signedInWith(tokens("mfa", now() - 10));
 
         filter.doFilter(request, response, filterChain);
         filter.doFilter(request, response, filterChain);
 
-        verify(mockSession, times(1)).isStepUpSupported();
+        verify(mockSession, times(1)).isMaxAgeSupported();
         verify(filterChain, times(2)).doFilter(any(ServletRequest.class), any(ServletResponse.class));
     }
 
@@ -620,5 +620,23 @@ public class KindeStepUpFilterTest {
 
         verify(filterChain).doFilter(any(ServletRequest.class), any(ServletResponse.class));
         verify(mockSession, never()).retrieveTokens();
+    }
+
+    @Test
+    public void maxAgeSupportIsReadAgainAfterAWhile() throws Exception {
+        long[] clock = {0};
+        filter.nanoTime = () -> clock[0];
+        signedInWith(tokens("mfa", now() - 10));
+        filter.doFilter(request, response, filterChain);
+        clock[0] = java.util.concurrent.TimeUnit.MINUTES.toNanos(14);
+        filter.doFilter(request, response, filterChain);
+        verify(mockSession, times(1)).isMaxAgeSupported();
+
+        // Step-up is turned off for the environment: auth_time is no longer trusted
+        clock[0] = java.util.concurrent.TimeUnit.MINUTES.toNanos(16);
+        when(mockSession.isMaxAgeSupported()).thenReturn(false);
+        when(mockSession.stepUp(any())).thenThrow(new com.kinde.exceptions.StepUpNotSupportedException("off"));
+        assertThrows(ServletException.class, () -> filter.doFilter(request, response, filterChain));
+        verify(filterChain, times(2)).doFilter(any(ServletRequest.class), any(ServletResponse.class));
     }
 }

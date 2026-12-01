@@ -3,6 +3,7 @@ package com.kinde;
 import com.kinde.authorization.AuthorizationUrl;
 import com.kinde.entitlements.KindeEntitlements;
 import com.kinde.stepup.StepUpRequest;
+import com.kinde.stepup.StepUpSupport;
 import com.kinde.token.KindeTokens;
 import com.kinde.user.UserInfo;
 
@@ -99,21 +100,33 @@ public interface KindeClientSession {
      *         maximum age, a value is invalid, or {@code prompt=none} is passed (Kinde can't
      *         collect a factor without showing a screen)
      * @throws com.kinde.exceptions.StepUpNotSupportedException if the environment doesn't
-     *         advertise step-up; Kinde would ignore the parameters there
+     *         support what is requested, see {@link #stepUpSupport()}. A request with only
+     *         {@code max_age} works on every plan.
      * @throws UnsupportedOperationException if this implementation does not support step-up
      */
     default AuthorizationUrl stepUp(StepUpRequest request) {
         throw new UnsupportedOperationException("stepUp is not supported by this implementation");
     }
 
+    /** What the Kinde environment supports of step-up authentication, from its discovery document. */
+    default StepUpSupport stepUpSupport() {
+        return StepUpSupport.NONE;
+    }
+
     /**
-     * Whether the Kinde environment supports step-up authentication, that is whether its
-     * OpenID discovery document has {@code acr_values_supported}. Without support, Kinde
-     * ignores {@code acr_values} and {@code max_age}, tokens carry no {@code acr} or
-     * {@code amr}, and {@code auth_time} may be the token's issue time.
+     * Whether {@code acr_values} can be requested ({@link StepUpSupport#FULL}). This depends on
+     * the plan of the Kinde business; {@link #isMaxAgeSupported()} does not.
      */
     default boolean isStepUpSupported() {
-        return false;
+        return stepUpSupport().acrValues();
+    }
+
+    /**
+     * Whether {@code max_age} can be requested and {@code auth_time} can be trusted. When false,
+     * {@code auth_time} may be the token's issue time.
+     */
+    default boolean isMaxAgeSupported() {
+        return stepUpSupport().maxAge();
     }
 
     AuthorizationUrl logout() throws Exception;

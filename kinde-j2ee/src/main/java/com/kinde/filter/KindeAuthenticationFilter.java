@@ -19,13 +19,20 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.Base64;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 import static com.kinde.constants.KindeConstants.*;
 import static com.kinde.constants.KindeJ2eeConstants.*;
 
 public abstract class KindeAuthenticationFilter implements Filter {
 
-    private volatile Boolean stepUpSupported;
+    /** How long a max_age support answer from discovery is reused. */
+    private static final long SUPPORT_MAX_AGE_NANOS = TimeUnit.MINUTES.toNanos(15);
+
+    private volatile MaxAgeSupport maxAgeSupport;
+    /** Replaced in tests. */
+    LongSupplier nanoTime = System::nanoTime;
 
     protected void doFilter(ServletRequest servletRequest, ServletResponse servletResponse, FilterChain filterChain, KindeAuthenticationAction kindeAuthenticationAction) throws IOException, ServletException {
         doFilter(servletRequest, servletResponse, filterChain, kindeAuthenticationAction, null, null);
@@ -103,7 +110,7 @@ public abstract class KindeAuthenticationFilter implements Filter {
             try {
                 kindeClientSession = KindeSingleton.getInstance().getKindeClient().initClientSession(code,authorizationUrl);
                 if (stepUp || pendingRequirement) {
-                    trustAuthTime = stepUpSupported(kindeClientSession);
+                    trustAuthTime = readMaxAgeSupport(kindeClientSession);
                 }
                 kindeTokens = kindeClientSession.retrieveTokens();
             } catch (Exception e) {
@@ -149,8 +156,8 @@ public abstract class KindeAuthenticationFilter implements Filter {
             resp.sendRedirect(authorizationUrl.getUrl().toString());
         } else if (stepUp && !meetsStoredRequirement(req, userPrincipal, sessionTokens, requiredAcrValues, requiredMaxAge)) {
             // Signed in, but not strongly or recently enough: ask Kinde for what is missing.
-            // The current tokens stay in place until the callback replaces them. Without
-            // step-up support this fails rather than trusting auth_time.
+            // The current tokens stay in place until the callback replaces them. Where
+            // Kinde does not support the requirement this fails rather than trusting auth_time.
             KindeClientSession kindeClientSession = createKindeClientSession(req);
             authorizationUrl = KindeCallbackSupport.startStepUp(kindeClientSession, requiredAcrValues, maxAgeText);
             req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl);
@@ -168,9 +175,10 @@ public abstract class KindeAuthenticationFilter implements Filter {
             // matching principal and tokens
             return false;
         }
-        boolean trustAuthTime = stepUpSupported != null
-                ? stepUpSupported
-                : stepUpSupported(createKindeClientSession(req));
+        MaxAgeSupport known = maxAgeSupport;
+        boolean trustAuthTime = known != null && nanoTime.getAsLong() - known.readAt < SUPPORT_MAX_AGE_NANOS
+                ? known.supported
+                : readMaxAgeSupport(createKindeClientSession(req));
         return meetsRequirement(tokens, requiredAcrValues, requiredMaxAge, trustAuthTime);
     }
 
@@ -211,16 +219,26 @@ public abstract class KindeAuthenticationFilter implements Filter {
         return name != null && name.equals(subject);
     }
 
-    private static boolean meetsRequirement(KindeTokens tokens, String requiredAcrValues, Integer requiredMaxAge, Boolean trustAuthTime) {
+    private static boolean meetsRequirement(KindeTokens tokens, String requiredAcrValues, Integer requiredMaxAge, boolean trustAuthTime) {
         AcrValue requiredAcr = AcrValue.strongest(requiredAcrValues).orElse(null);
-        return tokens.getAuthenticationContext(Boolean.TRUE.equals(trustAuthTime)).satisfies(requiredAcr, requiredMaxAge);
+        return tokens.getAuthenticationContext(trustAuthTime).satisfies(requiredAcr, requiredMaxAge);
     }
 
-    /** Whether the environment advertises step-up, read from discovery once per filter. */
-    private boolean stepUpSupported(KindeClientSession kindeClientSession) {
-        boolean supported = kindeClientSession.isStepUpSupported();
-        stepUpSupported = supported;
+    /** Reads from discovery whether max_age is supported, and remembers the answer for a while. */
+    private boolean readMaxAgeSupport(KindeClientSession kindeClientSession) {
+        boolean supported = kindeClientSession.isMaxAgeSupported();
+        maxAgeSupport = new MaxAgeSupport(supported, nanoTime.getAsLong());
         return supported;
+    }
+
+    private static final class MaxAgeSupport {
+        private final boolean supported;
+        private final long readAt;
+
+        private MaxAgeSupport(boolean supported, long readAt) {
+            this.supported = supported;
+            this.readAt = readAt;
+        }
     }
 
     private static AuthorizationUrl startAuthorization(

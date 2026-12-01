@@ -48,7 +48,7 @@ public final class AuthenticationContext {
      *
      * @param idTokenClaims claims of the ID token, or null
      * @param accessTokenClaims claims of the access token, or null
-     * @param trustAuthTime pass {@code false} when the environment doesn't advertise step-up;
+     * @param trustAuthTime pass {@code false} when step-up is turned off for the environment;
      *        {@code auth_time} may then be the token's issue time, so it is left out
      */
     public static AuthenticationContext fromClaims(

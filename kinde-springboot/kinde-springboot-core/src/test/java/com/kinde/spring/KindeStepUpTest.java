@@ -183,6 +183,12 @@ class KindeStepUpTest {
         assertFalse(KindeStepUp.isStepUpSupported(registration(Map.of("acr_values_supported", List.of()))));
         assertFalse(KindeStepUp.isStepUpSupported(registration(Map.of())));
         assertFalse(KindeStepUp.isStepUpSupported(null));
+
+        ClientRegistration maxAgeOnly = registration(Map.of("claims_supported", List.of("sub", "acr", "amr", "auth_time")));
+        assertFalse(KindeStepUp.isStepUpSupported(maxAgeOnly));
+        assertTrue(KindeStepUp.isMaxAgeSupported(maxAgeOnly));
+        assertFalse(KindeStepUp.isMaxAgeSupported(registration(Map.of("claims_supported", List.of("sub")))));
+        assertFalse(KindeStepUp.isMaxAgeSupported(null));
     }
 
     private static ClientRegistration registration(Map<String, Object> metadata) {

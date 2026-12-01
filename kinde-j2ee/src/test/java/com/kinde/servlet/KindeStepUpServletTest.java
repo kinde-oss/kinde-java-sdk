@@ -140,7 +140,7 @@ public class KindeStepUpServletTest {
         when(session.getAttribute(POST_LOGIN_URL)).thenReturn("/transfer");
         when(mockSession.retrieveTokens()).thenReturn(tokens);
         when(mockSession.retrieveUserInfo()).thenReturn(mock(UserInfo.class));
-        when(mockSession.isStepUpSupported()).thenReturn(true);
+        when(mockSession.isMaxAgeSupported()).thenReturn(true);
     }
 
     @Test
@@ -166,9 +166,9 @@ public class KindeStepUpServletTest {
     }
 
     @Test
-    public void withoutStepUpSupportAMaxAgeRequirementFailsClosed() throws Exception {
+    public void withoutMaxAgeSupportAMaxAgeRequirementFailsClosed() throws Exception {
         callbackWith(tokensWith("mfa", System.currentTimeMillis() / 1000));
-        when(mockSession.isStepUpSupported()).thenReturn(false);
+        when(mockSession.isMaxAgeSupported()).thenReturn(false);
 
         assertThrows(ServletException.class,
                 () -> servlet.doGet(request, response, KindeAuthenticationAction.STEP_UP));
@@ -178,7 +178,7 @@ public class KindeStepUpServletTest {
     @Test
     public void callbackReplacesAllSessionTokensAndConsumesTheRequest() throws Exception {
         KindeTokens tokens = tokensWith("mfa", System.currentTimeMillis() / 1000);
-        when(mockSession.isStepUpSupported()).thenReturn(true);
+        when(mockSession.isMaxAgeSupported()).thenReturn(true);
         RefreshToken refreshToken = mock(RefreshToken.class);
         when(tokens.getRefreshToken()).thenReturn(refreshToken);
         when(request.getParameter("code")).thenReturn("authCode");
@@ -301,7 +301,7 @@ public class KindeStepUpServletTest {
         when(session.getAttribute(POST_LOGIN_URL)).thenReturn("/transfer");
         when(mockSession.retrieveTokens()).thenReturn(tokens);
         when(mockSession.retrieveUserInfo()).thenReturn(mock(UserInfo.class));
-        when(mockSession.isStepUpSupported()).thenReturn(true);
+        when(mockSession.isMaxAgeSupported()).thenReturn(true);
     }
 
     @Test

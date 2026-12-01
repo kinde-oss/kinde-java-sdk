@@ -223,14 +223,23 @@ Kinde omits the `acr` claim for a single-factor sign-in, so an absent `acr` meet
 KindeTokens tokens = (KindeTokens) req.getSession().getAttribute("KINDE_TOKENS");
 
 // auth_time is only trusted when the environment advertises step-up
-if (!tokens.getAuthenticationContext(kindeClientSession.isStepUpSupported()).satisfies(AcrValue.MFA, 300)) {
+if (!tokens.getAuthenticationContext(kindeClientSession.isMaxAgeSupported()).satisfies(AcrValue.MFA, 300)) {
     AuthorizationUrl authorizationUrl = kindeClientSession.stepUp(StepUpRequest.of(AcrValue.MFA, 300));
     req.getSession().setAttribute("AuthorizationUrl", authorizationUrl);
     resp.sendRedirect(authorizationUrl.getUrl().toString());
     return;
 }
 ```
-`stepUp()` builds a normal authorization code + PKCE request with `acr_values` and/or `max_age`. It throws `IllegalArgumentException` for an invalid request (including `prompt=none`, because a step-up is interactive) and `StepUpNotSupportedException` when the environment's discovery document has no `acr_values_supported`; Kinde would ignore the parameters there. `kindeClientSession.isStepUpSupported()` tells you in advance. Without step-up support, `auth_time` may be the token's issue time rather than the user's last sign-in, so `getAuthenticationContext(false)` leaves it out and no `max_age` requirement is met. A token whose signature could not be verified gives an empty context.
+`stepUp()` builds a normal authorization code + PKCE request with `acr_values` and/or `max_age`. It throws `IllegalArgumentException` for an invalid request (including `prompt=none`, because a step-up is interactive) and `StepUpNotSupportedException` when the environment doesn't support the request (see below). When `isMaxAgeSupported()` is false, `auth_time` may be the token's issue time rather than the user's last sign-in, so `getAuthenticationContext(false)` leaves it out and no `max_age` requirement is met. A token whose signature could not be verified gives an empty context.
+
+##### What the environment supports
+`acr_values` needs the [Kinde Scale or Enterprise plan](https://kinde.com/pricing/); `max_age` works on every plan. `kindeClientSession.stepUpSupport()` reads it from the discovery document, which can take up to an hour to show a plan change:
+
+| `StepUpSupport` | `isStepUpSupported()` | `isMaxAgeSupported()` | Meaning |
+| --- | --- | --- | --- |
+| `FULL` | true | true | `acr_values` and `max_age` work |
+| `MAX_AGE_ONLY` | false | true | The plan does not include `acr_values`; `max_age` works and `auth_time` can be trusted |
+| `NONE` | false | false | Step-up is turned off for the environment, and both are ignored |
 
 ##### Handle the callback
 ```java
@@ -285,18 +294,18 @@ Two things to know when you write your own security configuration:
 
 For an API, check the verified access token (JWT or introspected opaque token) on every request. A failed check is answered with `401` and `WWW-Authenticate: Bearer error="insufficient_user_authentication", acr_values="mfa", max_age="300"`:
 ```java
-boolean stepUpSupported = KindeStepUp.isStepUpSupported(
+boolean maxAgeSupported = KindeStepUp.isMaxAgeSupported(
         clientRegistrationRepository.findByRegistrationId("kinde"));
 http.authorizeHttpRequests(requests -> requests
-        .requestMatchers("/api/transfers/**").access(KindeStepUp.requires(AcrValue.MFA, 300, stepUpSupported))
+        .requestMatchers("/api/transfers/**").access(KindeStepUp.requires(AcrValue.MFA, 300, maxAgeSupported))
         .anyRequest().authenticated());
 ```
-or, inside a controller, `KindeStepUp.require(jwt, AcrValue.MFA, 300, stepUpSupported)` (or `require(oidcUser, ...)` for a signed-in browser user). `stepUpSupported` says whether the environment's discovery document lists `acr_values_supported`; `isStepUpSupported` reads it from the metadata Spring resolved for the registration's issuer. When it is false, `auth_time` is not trusted and every `max_age` requirement fails. If you configure `oauth2ResourceServer` yourself, register `new KindeStepUpAccessDeniedHandler()` as its access denied handler.
+or, inside a controller, `KindeStepUp.require(jwt, AcrValue.MFA, 300, maxAgeSupported)` (or `require(oidcUser, ...)` for a signed-in browser user). `maxAgeSupported` says whether `auth_time` can be trusted; `isMaxAgeSupported` reads it from the metadata Spring resolved for the registration's issuer. When it is false, every `max_age` requirement fails. `KindeStepUp.isStepUpSupported(...)` says whether `acr_values` can be requested. If you configure `oauth2ResourceServer` yourself, register `new KindeStepUpAccessDeniedHandler()` as its access denied handler.
 
 Reactive (WebFlux) applications get the same behaviour. `/oauth2/authorization/kinde` forwards `acr_values` and `max_age` (and `invitation_code` and `connection_id`), and an API is protected with `ReactiveKindeStepUp`:
 ```java
 http.authorizeExchange(exchanges -> exchanges
-        .pathMatchers("/api/transfers/**").access(ReactiveKindeStepUp.requires(AcrValue.MFA, 300, stepUpSupported))
+        .pathMatchers("/api/transfers/**").access(ReactiveKindeStepUp.requires(AcrValue.MFA, 300, maxAgeSupported))
         .anyExchange().authenticated());
 ```
 If you configure the reactive `oauth2ResourceServer` yourself, register `new KindeStepUpServerAccessDeniedHandler()` as its access denied handler.

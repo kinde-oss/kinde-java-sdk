@@ -86,7 +86,7 @@ public class KindeAuthenticationServlet extends HttpServlet {
                     String acrValues = authorizationUrl.getAcrValues();
                     Integer maxAge = authorizationUrl.getMaxAge();
                     KindeCallbackSupport.CallbackResult result = KindeCallbackSupport.checkCallback(
-                            kindeTokens, acrValues, maxAge, authorizationUrl, kindeClientSession.isStepUpSupported());
+                            kindeTokens, acrValues, maxAge, authorizationUrl, kindeClientSession.isMaxAgeSupported());
                     if (result != KindeCallbackSupport.CallbackResult.MET) {
                         // The answer has arrived: the same callback cannot be replayed
                         req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl.consumed());

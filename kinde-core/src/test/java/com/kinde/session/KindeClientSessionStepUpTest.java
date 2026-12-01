@@ -8,6 +8,7 @@ import com.kinde.config.KindeConfig;
 import com.kinde.exceptions.StepUpNotSupportedException;
 import com.kinde.stepup.AcrValue;
 import com.kinde.stepup.StepUpRequest;
+import com.kinde.stepup.StepUpSupport;
 import com.nimbusds.openid.connect.sdk.claims.ACR;
 import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata;
 import org.junit.jupiter.api.DisplayName;
@@ -27,6 +28,10 @@ import static org.mockito.Mockito.when;
 class KindeClientSessionStepUpTest {
 
     private static KindeClientSessionImpl session(boolean stepUpSupported) {
+        return session(stepUpSupported ? StepUpSupport.FULL : StepUpSupport.NONE);
+    }
+
+    private static KindeClientSessionImpl session(StepUpSupport support) {
         KindeConfig config = mock(KindeConfig.class);
         when(config.clientId()).thenReturn("test-client-id");
         when(config.redirectUri()).thenReturn("http://localhost/callback");
@@ -36,7 +41,10 @@ class KindeClientSessionStepUpTest {
         OidcMetaData meta = mock(OidcMetaData.class);
         OIDCProviderMetadata metadata = mock(OIDCProviderMetadata.class);
         when(metadata.getAuthorizationEndpointURI()).thenReturn(URI.create("http://localhost:8089/oauth2/auth"));
-        when(metadata.getACRs()).thenReturn(stepUpSupported ? List.of(new ACR("mfa"), new ACR("phr")) : null);
+        when(metadata.getACRs()).thenReturn(
+                support == StepUpSupport.FULL ? List.of(new ACR("mfa"), new ACR("phr")) : null);
+        when(metadata.getClaims()).thenReturn(support == StepUpSupport.NONE
+                ? List.of("aud", "sub") : List.of("aud", "sub", "acr", "amr", "auth_time"));
         when(meta.getOpMetadata()).thenReturn(metadata);
         return new KindeClientSessionImpl(config, meta);
     }
@@ -121,6 +129,43 @@ class KindeClientSessionStepUpTest {
         assertFalse(session.isStepUpSupported());
         assertThrows(StepUpNotSupportedException.class, () -> session.stepUp(StepUpRequest.of(AcrValue.MFA)));
         assertTrue(session(true).isStepUpSupported());
+        assertTrue(session(true).isMaxAgeSupported());
+
+        assertFalse(session.isMaxAgeSupported());
+        StepUpNotSupportedException off = assertThrows(StepUpNotSupportedException.class,
+                () -> session.stepUp(StepUpRequest.ofMaxAge(60)));
+        assertTrue(off.getMessage().contains("turned off"));
+    }
+
+    @Test
+    @DisplayName("without acr_values in the plan, max_age still works and acr_values is refused")
+    void maxAgeOnlyPlan() {
+        KindeClientSessionImpl session = session(StepUpSupport.MAX_AGE_ONLY);
+        assertEquals(StepUpSupport.MAX_AGE_ONLY, session.stepUpSupport());
+        assertFalse(session.isStepUpSupported());
+        assertTrue(session.isMaxAgeSupported());
+
+        Map<String, String> params = query(session.stepUp(StepUpRequest.ofMaxAge(0)));
+        assertEquals("0", params.get("max_age"));
+        assertFalse(params.containsKey("acr_values"));
+
+        for (StepUpRequest request : List.of(StepUpRequest.of(AcrValue.MFA), StepUpRequest.of(AcrValue.PHR, 300),
+                StepUpRequest.builder().maxAge(300).parameter("acr_values", "urn:okta:loa:2fa:any").build())) {
+            StepUpNotSupportedException refused = assertThrows(
+                    StepUpNotSupportedException.class, () -> session.stepUp(request));
+            assertTrue(refused.getMessage().contains("plan"));
+        }
+    }
+
+    @Test
+    @DisplayName("support is read from acr_values_supported and all three step-up claims")
+    void supportFromDiscovery() {
+        List<String> claims = List.of("sub", "acr", "amr", "auth_time");
+        assertEquals(StepUpSupport.FULL, StepUpSupport.fromDiscovery(List.of("mfa"), claims));
+        assertEquals(StepUpSupport.MAX_AGE_ONLY, StepUpSupport.fromDiscovery(null, claims));
+        assertEquals(StepUpSupport.MAX_AGE_ONLY, StepUpSupport.fromDiscovery(List.of(), claims));
+        assertEquals(StepUpSupport.NONE, StepUpSupport.fromDiscovery(null, List.of("acr", "auth_time")));
+        assertEquals(StepUpSupport.NONE, StepUpSupport.fromDiscovery(null, null));
     }
 
     @Test
@@ -156,6 +201,7 @@ class KindeClientSessionStepUpTest {
     void defaultImplementation() {
         KindeClientSession session = mock(KindeClientSession.class, org.mockito.Mockito.CALLS_REAL_METHODS);
         assertFalse(session.isStepUpSupported());
+        assertFalse(session.isMaxAgeSupported());
         assertThrows(UnsupportedOperationException.class, () -> session.stepUp(StepUpRequest.of(AcrValue.MFA)));
     }
 }

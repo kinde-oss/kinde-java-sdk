@@ -124,7 +124,7 @@ public final class KindeCallbackSupport {
      * @param acrValues the required context, or null
      * @param maxAge the required maximum age in seconds, or null
      * @param pending the request the callback answers, used for the time it was sent
-     * @param trustAuthTime whether {@code auth_time} can be trusted (step-up supported)
+     * @param trustAuthTime whether {@code auth_time} can be trusted ({@code isMaxAgeSupported()})
      */
     public static CallbackResult checkCallback(KindeTokens tokens, String acrValues, Integer maxAge,
                                                AuthorizationUrl pending, boolean trustAuthTime) {

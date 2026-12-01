@@ -1,10 +1,11 @@
 package com.kinde.exceptions;
 
 /**
- * Thrown when a step-up is requested on a Kinde environment whose discovery document has no
- * {@code acr_values_supported}. Kinde would ignore {@code acr_values} and {@code max_age}
- * there, so nothing is sent. To force a fresh sign-in on such an environment, start a login
- * with {@code prompt=login} instead.
+ * Thrown when a step-up asks for something the Kinde environment does not support; nothing is
+ * sent. Either the plan of the Kinde business does not include {@code acr_values} (a step-up
+ * with only {@code max_age} still works), or step-up is turned off for the environment (start
+ * a login with {@code prompt=login} to force a fresh sign-in). See
+ * {@link com.kinde.stepup.StepUpSupport}.
  */
 public class StepUpNotSupportedException extends IllegalStateException {
 

@@ -3,6 +3,7 @@ package com.kinde.spring;
 import com.kinde.stepup.AcrValue;
 import com.kinde.stepup.AuthenticationContext;
 import com.kinde.stepup.StepUp;
+import com.kinde.stepup.StepUpSupport;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.core.Authentication;
@@ -21,10 +22,10 @@ import java.util.Map;
  * <p>Protect an API route so that it needs MFA no older than five minutes:
  *
  * <pre>{@code
- * boolean stepUpSupported = KindeStepUp.isStepUpSupported(
+ * boolean maxAgeSupported = KindeStepUp.isMaxAgeSupported(
  *         clientRegistrationRepository.findByRegistrationId("kinde"));
  * http.authorizeHttpRequests(requests -> requests
- *         .requestMatchers("/api/transfers/**").access(KindeStepUp.requires(AcrValue.MFA, 300, stepUpSupported))
+ *         .requestMatchers("/api/transfers/**").access(KindeStepUp.requires(AcrValue.MFA, 300, maxAgeSupported))
  *         .anyRequest().authenticated());
  * }</pre>
  *
@@ -34,10 +35,11 @@ import java.util.Map;
  * Kinde starter, the response is the RFC 9470 challenge (see
  * {@link KindeStepUpAccessDeniedHandler}).
  *
- * <p>Every check takes {@code stepUpSupported}: whether the Kinde environment's discovery
- * document lists {@code acr_values_supported}. Without step-up support {@code auth_time} may
- * be the token's issue time instead of the last active authentication, so it is not trusted
- * and no {@code maxAge} requirement is met.
+ * <p>Every check takes {@code maxAgeSupported}: whether {@code auth_time} can be trusted in the
+ * Kinde environment (see {@link #isMaxAgeSupported}). When false, {@code auth_time} may be the
+ * token's issue time instead of the last active authentication, so it is left out and no
+ * {@code maxAge} requirement is met. It does not depend on the plan of the Kinde business;
+ * requesting {@code acr_values} does (see {@link #isStepUpSupported}).
  */
 public final class KindeStepUp {
 
@@ -45,27 +47,43 @@ public final class KindeStepUp {
     }
 
     /**
-     * Whether the Kinde environment of a client registration supports step-up, read from the
-     * discovery document Spring resolved for its issuer. A registration without discovery
-     * metadata (for example one with hand-written endpoints) gives false.
+     * What the Kinde environment of a client registration supports, read from the discovery
+     * document Spring resolved for its issuer. A registration without discovery metadata (for
+     * example one with hand-written endpoints) gives {@link StepUpSupport#NONE}. Spring reads
+     * the document once, so a plan change shows after a restart.
      */
-    public static boolean isStepUpSupported(ClientRegistration registration) {
+    public static StepUpSupport stepUpSupport(ClientRegistration registration) {
         if (registration == null) {
-            return false;
+            return StepUpSupport.NONE;
         }
-        Object acrs = registration.getProviderDetails().getConfigurationMetadata().get("acr_values_supported");
-        return acrs instanceof Collection && !((Collection<?>) acrs).isEmpty();
+        Map<String, Object> metadata = registration.getProviderDetails().getConfigurationMetadata();
+        return StepUpSupport.fromDiscovery(
+                collection(metadata.get("acr_values_supported")), collection(metadata.get("claims_supported")));
+    }
+
+    private static Collection<?> collection(Object value) {
+        return value instanceof Collection ? (Collection<?>) value : null;
+    }
+
+    /** Whether {@code acr_values} can be requested, which depends on the plan of the Kinde business. */
+    public static boolean isStepUpSupported(ClientRegistration registration) {
+        return stepUpSupport(registration).acrValues();
+    }
+
+    /** Whether {@code max_age} can be requested and {@code auth_time} can be trusted. */
+    public static boolean isMaxAgeSupported(ClientRegistration registration) {
+        return stepUpSupport(registration).maxAge();
     }
 
     /** How the caller authenticated, from a verified access token. */
-    public static AuthenticationContext authenticationContext(Jwt jwt, boolean stepUpSupported) {
-        return AuthenticationContext.fromClaims(null, jwt == null ? null : jwt.getClaims(), stepUpSupported);
+    public static AuthenticationContext authenticationContext(Jwt jwt, boolean maxAgeSupported) {
+        return AuthenticationContext.fromClaims(null, jwt == null ? null : jwt.getClaims(), maxAgeSupported);
     }
 
     /** How the signed-in user authenticated, from their ID token. */
-    public static AuthenticationContext authenticationContext(OidcUser user, boolean stepUpSupported) {
+    public static AuthenticationContext authenticationContext(OidcUser user, boolean maxAgeSupported) {
         Map<String, Object> claims = user == null || user.getIdToken() == null ? null : user.getIdToken().getClaims();
-        return AuthenticationContext.fromClaims(claims, null, stepUpSupported);
+        return AuthenticationContext.fromClaims(claims, null, maxAgeSupported);
     }
 
     /**
@@ -73,20 +91,20 @@ public final class KindeStepUp {
      * (introspection) resource-server authentications and OIDC logins; anything else gives
      * an empty context.
      */
-    public static AuthenticationContext authenticationContext(Authentication authentication, boolean stepUpSupported) {
+    public static AuthenticationContext authenticationContext(Authentication authentication, boolean maxAgeSupported) {
         if (authentication == null || !authentication.isAuthenticated()) {
             return AuthenticationContext.empty();
         }
         Object principal = authentication.getPrincipal();
         if (principal instanceof Jwt) {
-            return authenticationContext((Jwt) principal, stepUpSupported);
+            return authenticationContext((Jwt) principal, maxAgeSupported);
         }
         if (principal instanceof OidcUser) {
-            return authenticationContext((OidcUser) principal, stepUpSupported);
+            return authenticationContext((OidcUser) principal, maxAgeSupported);
         }
         if (authentication instanceof BearerTokenAuthentication) {
             return AuthenticationContext.fromClaims(
-                    null, ((BearerTokenAuthentication) authentication).getTokenAttributes(), stepUpSupported);
+                    null, ((BearerTokenAuthentication) authentication).getTokenAttributes(), maxAgeSupported);
         }
         return AuthenticationContext.empty();
     }
@@ -96,21 +114,21 @@ public final class KindeStepUp {
      *
      * @param requiredAcr required context, or null. {@link AcrValue#PHR} also meets {@link AcrValue#MFA}.
      * @param maxAge maximum age of the last authentication in seconds, or null
-     * @param stepUpSupported whether the environment advertises step-up (see {@link #isStepUpSupported})
+     * @param maxAgeSupported whether {@code auth_time} can be trusted (see {@link #isMaxAgeSupported})
      * @throws InsufficientUserAuthenticationException if the requirement is not met
      */
-    public static void require(Jwt jwt, AcrValue requiredAcr, Integer maxAge, boolean stepUpSupported) {
-        require(authenticationContext(jwt, stepUpSupported), requiredAcr, maxAge);
+    public static void require(Jwt jwt, AcrValue requiredAcr, Integer maxAge, boolean maxAgeSupported) {
+        require(authenticationContext(jwt, maxAgeSupported), requiredAcr, maxAge);
     }
 
     /**
      * Requires the signed-in user to have authenticated with the given context.
      *
-     * @param stepUpSupported whether the environment advertises step-up (see {@link #isStepUpSupported})
+     * @param maxAgeSupported whether {@code auth_time} can be trusted (see {@link #isMaxAgeSupported})
      * @throws InsufficientUserAuthenticationException if the requirement is not met
      */
-    public static void require(OidcUser user, AcrValue requiredAcr, Integer maxAge, boolean stepUpSupported) {
-        require(authenticationContext(user, stepUpSupported), requiredAcr, maxAge);
+    public static void require(OidcUser user, AcrValue requiredAcr, Integer maxAge, boolean maxAgeSupported) {
+        require(authenticationContext(user, maxAgeSupported), requiredAcr, maxAge);
     }
 
     static void require(AuthenticationContext context, AcrValue requiredAcr, Integer maxAge) {
@@ -136,19 +154,19 @@ public final class KindeStepUp {
      * context is too weak or too old is rejected with an
      * {@link InsufficientUserAuthenticationException}.
      *
-     * @param stepUpSupported whether the environment advertises step-up (see {@link #isStepUpSupported})
+     * @param maxAgeSupported whether {@code auth_time} can be trusted (see {@link #isMaxAgeSupported})
      * @throws IllegalArgumentException if neither a context nor a maximum age is given, or
      *         {@code maxAge} is negative
      */
     public static AuthorizationManager<RequestAuthorizationContext> requires(
-            AcrValue requiredAcr, Integer maxAge, boolean stepUpSupported) {
+            AcrValue requiredAcr, Integer maxAge, boolean maxAgeSupported) {
         validateRequirement(requiredAcr, maxAge);
         return (authentication, context) -> {
             Authentication current = authentication.get();
             if (current == null || !current.isAuthenticated()) {
                 return new AuthorizationDecision(false);
             }
-            require(authenticationContext(current, stepUpSupported), requiredAcr, maxAge);
+            require(authenticationContext(current, maxAgeSupported), requiredAcr, maxAge);
             return new AuthorizationDecision(true);
         };
     }
