@@ -36,6 +36,10 @@
         </dependency>
         <dependency>
             <groupId>com.kinde</groupId>
+            <artifactId>kinde-mcp</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.kinde</groupId>
             <artifactId>kinde-management</artifactId>
         </dependency>
         <dependency>
