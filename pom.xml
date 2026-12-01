@@ -178,6 +178,16 @@
             </dependency>
             <dependency>
                 <groupId>com.kinde</groupId>
+                <artifactId>kinde-mcp</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.modelcontextprotocol.sdk</groupId>
+                <artifactId>mcp</artifactId>
+                <version>2.2.0</version>
+            </dependency>
+            <dependency>
+                <groupId>com.kinde</groupId>
                 <artifactId>kinde-management</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -228,6 +238,7 @@
 
     <modules>
         <module>kinde-core</module>
+        <module>kinde-mcp</module>
         <module>kinde-management</module>
         <module>kinde-j2ee</module>
         <module>kinde-springboot</module>

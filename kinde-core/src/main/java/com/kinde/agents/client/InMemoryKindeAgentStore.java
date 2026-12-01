@@ -1,0 +1,39 @@
+package com.kinde.agents.client;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+
+public final class InMemoryKindeAgentStore implements KindeAgentStore {
+    private final ConcurrentMap<String, KindeAgentRegistration> registrations = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, KindeAgentToken> tokens = new ConcurrentHashMap<>();
+
+    @Override
+    public KindeAgentRegistration getRegistration(String issuer, String redirectUri) {
+        return registrations.get(issuer + "\n" + redirectUri);
+    }
+
+    @Override
+    public void saveRegistration(String issuer, String redirectUri, KindeAgentRegistration registration) {
+        registrations.put(issuer + "\n" + redirectUri, registration);
+    }
+
+    @Override
+    public void deleteRegistration(String issuer, String redirectUri) {
+        registrations.remove(issuer + "\n" + redirectUri);
+    }
+
+    @Override
+    public KindeAgentToken getToken(String issuer, String resourceUrl) {
+        return tokens.get(issuer + "\n" + resourceUrl);
+    }
+
+    @Override
+    public void saveToken(String issuer, String resourceUrl, KindeAgentToken token) {
+        tokens.put(issuer + "\n" + resourceUrl, token);
+    }
+
+    @Override
+    public void deleteToken(String issuer, String resourceUrl) {
+        tokens.remove(issuer + "\n" + resourceUrl);
+    }
+}

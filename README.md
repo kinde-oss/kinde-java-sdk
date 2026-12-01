@@ -62,6 +62,172 @@ For details on integrating this SDK into your project, head over to the [Kinde d
 
 Maven will automatically download the dependency from your local repository and make it available in your project.
 
+## Kinde Agent Authentication (CIMD, DCR, and MCP)
+
+The Java SDK supports Kinde-protected resource servers and OAuth agent clients. CIMD
+(Client ID Metadata Document) is preferred: publish the document at the HTTPS URL used
+as the client ID. Dynamic Client Registration (DCR) is used when CIMD is unavailable.
+Neither flow requests the `openid` scope.
+
+### Resource server core
+
+Add `com.kinde:kinde-core` and configure the application domain, application client
+credentials, and the exact HTTPS resource URL:
+
+```java
+KindeAgentAuthOptions options = KindeAgentAuthOptions.builder()
+        .domain("https://<your-kinde-domain>")
+        .applicationClientId("<application-client-id>")
+        .applicationClientSecret("<application-client-secret>")
+        .resourceUrl("https://api.example.com/mcp")
+        .scopesSupported(List.of("tools:read", "tools:write"))
+        .build();
+
+KindeAgentAuth auth = new KindeAgentAuth(options, HttpClient.newHttpClient());
+KindeAgentAuthContext context = auth.verifyAuthorizationHeader(
+        request.getHeader("Authorization"));
+```
+
+The default verifier introspects tokens using the scoped agent endpoint and application
+credentials. The SDK also exposes RFC 9728 protected-resource metadata and bearer
+challenges. Protect the MCP resource URL and publish its metadata at
+`/.well-known/oauth-protected-resource` with the resource path appended (for example,
+`/.well-known/oauth-protected-resource/mcp`).
+
+### Spring Boot resource server
+
+Set `kinde.agent-auth.enabled=true` and configure these properties (use environment
+variables or a secret manager for the secret):
+
+```yaml
+kinde:
+  agent-auth:
+    enabled: true
+    domain: https://<your-kinde-domain>
+    application-client-id: ${KINDE_APPLICATION_CLIENT_ID}
+    application-client-secret: ${KINDE_APPLICATION_CLIENT_SECRET}
+    resource-url: https://api.example.com/mcp
+    verification: introspection
+    scopes-supported: [tools:read, tools:write]
+```
+
+The starter exposes `KindeAgentAuthFilter` as a bean but does not register it globally.
+Add it to the security chain that protects the MCP resource:
+
+```java
+http.securityMatcher("/mcp/**")
+        .addFilterBefore(kindeAgentAuthFilter, AuthorizationFilter.class)
+        .authorizeHttpRequests(authorize -> authorize.anyRequest().authenticated());
+```
+
+The filter stores `KindeAgentAuthContext` on the request and creates Spring authorities
+named `SCOPE_<scope>` and `PERMISSION_<permission>`. For optional local JWT validation,
+set `verification: jwt` and provide the application's existing `JwtDecoder`. Configure
+that decoder with the Kinde domain as `iss` (not
+`/oauth2/agents/{applicationClientId}`); the SDK additionally checks RS256, the exact
+resource URL in `aud`, and token expiry. Introspection remains the default because a
+locally validated JWT stays accepted until it expires, even after the user revokes it.
+The decoder auto-configured from `kinde.oauth2.domain` already uses the bare domain as
+its issuer. `KINDE_AGENT_AUTH_*` environment variables (for example
+`KINDE_AGENT_AUTH_VERIFICATION`) bind to `kinde.agent-auth.*` and override YAML values.
+If the resource is called cross-origin, configure the application's CORS layer before
+the auth filter, allow the required MCP methods/headers, and expose `WWW-Authenticate`.
+The auth filter passes `OPTIONS` preflight requests through without requiring a token.
+
+### Agent client core
+
+Add `com.kinde:kinde-core`. The client discovers protected-resource and authorization
+server metadata, prefers a supported CIMD URL, otherwise performs DCR, and uses PKCE
+S256. For CIMD, publish a valid document at `clientMetadataUrl`; its HTTPS redirect URI
+must use the same host. For DCR, omit `clientMetadataUrl` and provide a redirect URI.
+
+```java
+KindeAgentClient client = new KindeAgentClient(
+        KindeAgentClientOptions.builder()
+                .resourceUrl("https://api.example.com/mcp")
+                .clientMetadataUrl("https://agent.example.com/oauth/client.json")
+                .redirectUri("https://agent.example.com/oauth/callback")
+                .scopes(List.of("tools:read"))
+                .build(),
+        HttpClient.newHttpClient(),
+        agentStore);
+
+KindeAgentAuthorizationRequest authorization = client.beginAuthorization();
+// Redirect the user-agent to authorization.authorizationUrl().
+// In the registered HTTPS callback:
+KindeAgentToken token = client.completeAuthorization(code, state, issuer);
+```
+
+`KindeClientMetadataDocument.build(...)` creates the CIMD JSON. Implement `KindeAgentStore`
+with encrypted, durable storage for production; the in-memory store is intended only for
+development and tests.
+
+Call the resource through the client so the bearer token is attached, refreshed when it
+is about to expire, and refreshed once more if the resource answers `401`. Tokens are
+only sent to `resourceUrl` (or paths below it):
+
+```java
+try {
+    HttpResponse<String> response = client.fetch(
+            HttpRequest.newBuilder(URI.create("https://api.example.com/mcp/tools")).build(),
+            HttpResponse.BodyHandlers.ofString());
+} catch (KindeAgentAuthorizationRequiredException exception) {
+    // Sign-in is needed again, or the resource returned 403 insufficient_scope:
+    KindeAgentAuthorizationRequest stepUp = client.beginAuthorization(exception.getRequiredScopes());
+}
+```
+
+`client.disconnect()` revokes the refresh token and removes the stored token;
+`client.disconnect(true)` also forgets a dynamically registered client.
+
+Spring Boot can serve the CIMD document when `kinde.agent-auth.client-metadata-url` is
+set. Set `client-metadata-path` to the same URL path, and provide
+`client-metadata-name` and `redirect-uris`; the generated document is served at that
+path. A `KindeAgentClient` bean also enables the OAuth callback controller, configurable
+with `kinde.agent-client.callback-path`.
+
+### Official Java MCP SDK adapter
+
+Add `com.kinde:kinde-mcp` alongside the official Java MCP SDK. Run the Kinde filter before
+the MCP servlet transport, then pass the adapter's extractor to the transport. The
+extractor makes the authenticated context available to MCP tool filters:
+
+```java
+var transport = HttpServletStreamableServerTransportProvider.builder()
+        .mcpEndpoint("/mcp")
+        .contextExtractor(KindeMcpAuth.contextExtractor())
+        .build();
+
+McpServer.sync(transport)
+        .addToolFilter((context, tool) ->
+                KindeMcpAuth.hasPermission(context, tool.name()))
+        .build();
+```
+
+The adapter expects the request to have been authenticated by `KindeAgentAuthFilter`;
+it does not authenticate tokens itself.
+
+On the MCP client side, `KindeMcpClientAuth` adds the agent's token to the official
+transport and refreshes it once when the server answers `401`. Sign the user in with
+`KindeAgentClient.beginAuthorization()` before connecting:
+
+```java
+KindeMcpClientAuth auth = new KindeMcpClientAuth(agentClient);
+var transport = HttpClientStreamableHttpTransport.builder("https://api.example.com")
+        .endpoint("/mcp")
+        .httpRequestCustomizer(auth)
+        .authorizationErrorHandler(auth.authorizationErrorHandler())
+        .build();
+```
+
+### J2EE
+
+The `kinde-j2ee` module provides a servlet filter and servlets for protected-resource
+metadata, CIMD metadata, and the authorization callback. Configure the auth filter with
+`domain`, `applicationClientId`, `applicationClientSecret`, and `resourceUrl` init
+parameters, and map it before the protected resource servlet. See
+[`kinde-j2ee/README.md`](./kinde-j2ee/README.md) for a `web.xml` example.
+
 ### Library Usage
 
 #### Set up the following environment variables
