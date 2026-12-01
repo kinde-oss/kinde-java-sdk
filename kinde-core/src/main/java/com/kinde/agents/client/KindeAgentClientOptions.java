@@ -13,6 +13,7 @@ public final class KindeAgentClientOptions {
     private final String clientMetadataUrl;
     private final String clientId;
     private final String clientSecret;
+    private final String trustedIssuer;
     private final String clientName;
     private final String redirectUri;
     private final List<String> scopes;
@@ -24,6 +25,8 @@ public final class KindeAgentClientOptions {
                 ? null : requireHttps(builder.clientMetadataUrl, "clientMetadataUrl");
         this.clientId = builder.clientId;
         this.clientSecret = builder.clientSecret;
+        this.trustedIssuer = builder.trustedIssuer == null
+                ? null : requireHttps(builder.trustedIssuer, "trustedIssuer");
         this.clientName = builder.clientName == null || builder.clientName.isBlank()
                 ? "Kinde Agent" : builder.clientName.trim();
         this.redirectUri = validateRedirectUri(builder.redirectUri, this.clientMetadataUrl);
@@ -42,6 +45,9 @@ public final class KindeAgentClientOptions {
         }
         if (clientSecret != null && clientId == null) {
             throw new IllegalArgumentException("clientSecret requires clientId");
+        }
+        if (clientSecret != null && trustedIssuer == null) {
+            throw new IllegalArgumentException("clientSecret requires trustedIssuer");
         }
     }
 
@@ -63,6 +69,10 @@ public final class KindeAgentClientOptions {
 
     public String getClientSecret() {
         return clientSecret;
+    }
+
+    public String getTrustedIssuer() {
+        return trustedIssuer;
     }
 
     public String getClientName() {
@@ -143,6 +153,7 @@ public final class KindeAgentClientOptions {
         private String clientMetadataUrl;
         private String clientId;
         private String clientSecret;
+        private String trustedIssuer;
         private String clientName;
         private String redirectUri;
         private final List<String> scopes = new ArrayList<>();
@@ -168,6 +179,11 @@ public final class KindeAgentClientOptions {
 
         public Builder clientSecret(String clientSecret) {
             this.clientSecret = clientSecret;
+            return this;
+        }
+
+        public Builder trustedIssuer(String trustedIssuer) {
+            this.trustedIssuer = trustedIssuer;
             return this;
         }
 

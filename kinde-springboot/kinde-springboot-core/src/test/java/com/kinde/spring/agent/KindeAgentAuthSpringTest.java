@@ -2,6 +2,8 @@ package com.kinde.spring.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,10 +13,16 @@ import com.kinde.agents.KindeAgentAuthOptions;
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
 
 class KindeAgentAuthSpringTest {
     private static final String DOMAIN = "https://tenant.kinde.com";
@@ -46,6 +54,40 @@ class KindeAgentAuthSpringTest {
                 .issuer(DOMAIN).expiresAt(Instant.now().plusSeconds(600)).build();
         assertEquals(401, assertThrows(KindeAgentAuthException.class, () -> verifier(decoder).verify("token"))
                 .getHttpStatus());
+    }
+
+    @Test
+    void distinguishesInvalidTokensFromDecoderServiceFailures() {
+        JwtDecoder invalid = token -> { throw new BadJwtException("invalid"); };
+        JwtDecoder unavailable = token -> { throw new JwtException("key service unavailable"); };
+        assertEquals(401, assertThrows(KindeAgentAuthException.class, () -> verifier(invalid).verify("token"))
+                .getHttpStatus());
+        assertEquals(503, assertThrows(KindeAgentAuthException.class, () -> verifier(unavailable).verify("token"))
+                .getHttpStatus());
+    }
+
+    @Test
+    void agentAuthenticationDoesNotMutateTheExistingSessionContext() throws Exception {
+        var existing = SecurityContextHolder.createEmptyContext();
+        var browser = UsernamePasswordAuthenticationToken.authenticated("browser", "unused", List.of());
+        existing.setAuthentication(browser);
+        SecurityContextHolder.setContext(existing);
+        try {
+            var options = KindeAgentAuthOptions.builder().domain(DOMAIN)
+                    .applicationClientId("app-id").resourceUrl(RESOURCE).build();
+            var agent = new KindeAgentAuthContext("agent-token", "agent-user", null, null,
+                    List.of(), List.of(), List.of("offline"), "agent", 1, Map.of());
+            var filter = new KindeAgentAuthFilter(new com.kinde.agents.KindeAgentAuth(options, token -> agent));
+            var request = new MockHttpServletRequest("GET", "/mcp");
+            request.addHeader("Authorization", "Bearer agent-token");
+            filter.doFilter(request, new MockHttpServletResponse(), (req, res) -> {
+                assertNotSame(existing, SecurityContextHolder.getContext());
+                assertSame(agent, SecurityContextHolder.getContext().getAuthentication().getPrincipal());
+            });
+            assertSame(browser, existing.getAuthentication());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test

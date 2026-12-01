@@ -222,6 +222,84 @@ class KindeAgentClientTest {
     }
 
     @Test
+    void failedRegistrationRenewalDiscardsRejectedCredentials() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var store = new InMemoryKindeAgentStore();
+        var client = authorizedClient(mockClient(requests, false, request -> {
+            if (isRefresh(request)) {
+                return response(401, "{\"error\":\"invalid_client\"}");
+            }
+            if (request.uri().getPath().endsWith("/register")
+                    && requests.stream().filter(r -> r.uri().equals(request.uri())).count() == 2) {
+                return response(503, "{}");
+            }
+            return null;
+        }), store);
+
+        assertThrows(IOException.class, client::refresh);
+        assertNull(store.getRegistration(ISSUER, "http://127.0.0.1:53682/callback"));
+        client.beginAuthorization();
+        assertEquals(3, requests.stream().filter(r -> r.uri().getPath().endsWith("/register")).count());
+    }
+
+    @Test
+    void refreshKeepsGrantedScopeWhenResponseOmitsIt() throws Exception {
+        var client = authorizedClient(mockClient(new ArrayList<>(), false, request -> isRefresh(request)
+                ? response(200, "{\"access_token\":\"next\",\"refresh_token\":\"new-refresh\",\"expires_in\":3600}")
+                : null), new InMemoryKindeAgentStore());
+
+        var refreshed = client.refresh();
+        assertEquals("offline", refreshed.scope());
+        assertEquals("new-refresh", refreshed.refreshToken());
+        assertEquals(refreshed, client.getStoredToken());
+    }
+
+    @Test
+    void refreshUsesNewScopeWhenResponseIncludesIt() throws Exception {
+        var client = authorizedClient(mockClient(new ArrayList<>(), false, request -> isRefresh(request)
+                ? response(200, "{\"access_token\":\"next\",\"scope\":\"reduced\",\"expires_in\":3600}")
+                : null), new InMemoryKindeAgentStore());
+        assertEquals("reduced", client.refresh().scope());
+    }
+
+    @Test
+    void preRegisteredSecretRequiresAndUsesTheConfiguredTrustedIssuer() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> KindeAgentClientOptions.builder()
+                .resourceUrl(RESOURCE).clientId("configured").clientSecret("secret")
+                .redirectUri("http://127.0.0.1:53682/callback").build());
+        List<HttpRequest> requests = new ArrayList<>();
+        var options = KindeAgentClientOptions.builder().resourceUrl(RESOURCE).clientId("configured")
+                .clientSecret("secret").trustedIssuer("https://different.example/issuer")
+                .redirectUri("http://127.0.0.1:53682/callback").build();
+        var client = new KindeAgentClient(options, mockClient(requests, false), new InMemoryKindeAgentStore());
+        assertThrows(IOException.class, client::beginAuthorization);
+        assertFalse(requests.stream().anyMatch(r -> r.uri().getPath().endsWith("/token")));
+
+        var trustedOptions = KindeAgentClientOptions.builder().resourceUrl(RESOURCE).clientId("configured")
+                .clientSecret("secret").trustedIssuer(ISSUER)
+                .redirectUri("http://127.0.0.1:53682/callback").build();
+        var trusted = new KindeAgentClient(trustedOptions, mockClient(requests, false), new InMemoryKindeAgentStore());
+        var authorization = trusted.beginAuthorization();
+        assertEquals("access-token", trusted.completeAuthorization("code", authorization.state()).accessToken());
+    }
+
+    @Test
+    void storedConfiguredCredentialsAreNotRefreshedOrRevokedAtAnotherIssuer() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var store = new InMemoryKindeAgentStore();
+        store.saveToken(ISSUER, RESOURCE, new KindeAgentToken("access", "refresh",
+                1, "offline", "configured", "secret", "client_secret_basic"));
+        var options = KindeAgentClientOptions.builder().resourceUrl(RESOURCE).clientId("configured")
+                .clientSecret("secret").trustedIssuer("https://different.example/issuer")
+                .redirectUri("http://127.0.0.1:53682/callback").build();
+        var client = new KindeAgentClient(options, mockClient(requests, false), store);
+        assertThrows(IOException.class, client::refresh);
+        assertThrows(IOException.class, client::disconnect);
+        assertFalse(requests.stream().anyMatch(r -> r.uri().getPath().endsWith("/token")
+                || r.uri().getPath().endsWith("/revoke")));
+    }
+
+    @Test
     void rejectsCimdClientIdWithoutDocumentPath() {
         assertThrows(IllegalArgumentException.class, () -> KindeClientMetadataDocument.build(
                 "https://agent.example.com",

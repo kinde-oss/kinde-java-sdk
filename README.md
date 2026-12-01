@@ -121,6 +121,10 @@ http.securityMatcher("/mcp/**")
         .authorizeHttpRequests(authorize -> authorize.anyRequest().authenticated());
 ```
 
+Add a separate, higher-priority security chain for
+`/.well-known/oauth-protected-resource` and its resource-path descendants with
+`permitAll()`, before any catch-all OAuth login chain, so discovery is anonymous.
+
 The filter stores `KindeAgentAuthContext` on the request and creates Spring authorities
 named `SCOPE_<scope>` and `PERMISSION_<permission>`. For optional local JWT validation,
 set `verification: jwt` and provide the application's existing `JwtDecoder`. Configure
@@ -129,8 +133,8 @@ that decoder with the Kinde domain as `iss` (not
 resource URL in `aud`, and token expiry. Introspection remains the default because a
 locally validated JWT stays accepted until it expires, even after the user revokes it.
 The decoder auto-configured from `kinde.oauth2.domain` already uses the bare domain as
-its issuer. `KINDE_AGENT_AUTH_*` environment variables (for example
-`KINDE_AGENT_AUTH_VERIFICATION`) bind to `kinde.agent-auth.*` and override YAML values.
+its issuer. Spring Boot binds both `KINDE_AGENTAUTH_VERIFICATION` and
+`KINDE_AGENT_AUTH_VERIFICATION` to `kinde.agent-auth.verification`.
 If the resource is called cross-origin, configure the application's CORS layer before
 the auth filter, allow the required MCP methods/headers, and expose `WWW-Authenticate`.
 The auth filter passes `OPTIONS` preflight requests through without requiring a token.
@@ -148,6 +152,8 @@ Add `com.kinde:kinde-core`. The client discovers protected-resource and authoriz
 server metadata, prefers a supported CIMD URL, otherwise performs DCR, and uses PKCE
 S256. For CIMD, publish a valid document at `clientMetadataUrl`; its HTTPS redirect URI
 must use the same host. For DCR, omit `clientMetadataUrl` and provide a redirect URI.
+When using a pre-registered client secret, also set `trustedIssuer` to the exact
+authorization-server issuer. A different discovered issuer is rejected.
 
 ```java
 KindeAgentClient client = new KindeAgentClient(
@@ -190,7 +196,8 @@ revocation fails, retry `disconnect()` on the same client instance.
 `client.disconnect(true)` also forgets a dynamically registered client.
 
 Spring Boot can serve the CIMD document when `kinde.agent-auth.client-metadata-url` is
-set. Set `client-metadata-path` to the same URL path, and provide
+set, even when resource-server authentication is disabled. Set `client-metadata-path`
+to the application-relative path (excluding any servlet context prefix), and provide
 `client-metadata-name` and `redirect-uris`; the generated document is served at that
 path. A `KindeAgentClient` bean also enables the OAuth callback controller, configurable
 with `kinde.agent-client.callback-path`.

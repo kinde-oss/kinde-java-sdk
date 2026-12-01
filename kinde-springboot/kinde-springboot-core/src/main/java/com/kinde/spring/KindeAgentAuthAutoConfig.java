@@ -7,7 +7,6 @@ import com.kinde.spring.agent.KindeAgentAuthMetadataController;
 import com.kinde.spring.agent.KindeAgentAuthProperties;
 import com.kinde.spring.agent.KindeAgentAuthServerMetadataController;
 import com.kinde.spring.agent.KindeAgentAuthSpring;
-import com.kinde.spring.agent.KindeClientMetadataController;
 import java.net.http.HttpClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -69,12 +68,6 @@ public class KindeAgentAuthAutoConfig {
     @ConditionalOnProperty(prefix = "kinde.agent-auth", name = "authorization-server-metadata-enabled", havingValue = "true")
     KindeAgentAuthServerMetadataController kindeAgentAuthServerMetadataController(KindeAgentAuth agentAuth) {
         return new KindeAgentAuthServerMetadataController(agentAuth);
-    }
-
-    @Bean
-    @ConditionalOnProperty(prefix = "kinde.agent-auth", name = "client-metadata-url")
-    KindeClientMetadataController kindeClientMetadataController(KindeAgentAuthProperties properties) {
-        return new KindeClientMetadataController(properties);
     }
 
 }

@@ -58,8 +58,10 @@ public final class KindeAgentAuthFilter extends OncePerRequestFilter {
             context.getScopes().forEach(scope -> authorities.add(new SimpleGrantedAuthority("SCOPE_" + scope)));
             context.getPermissions().forEach(permission ->
                     authorities.add(new SimpleGrantedAuthority("PERMISSION_" + permission)));
-            SecurityContextHolder.getContext().setAuthentication(
+            var securityContext = SecurityContextHolder.createEmptyContext();
+            securityContext.setAuthentication(
                     new UsernamePasswordAuthenticationToken(context, null, authorities));
+            SecurityContextHolder.setContext(securityContext);
             filterChain.doFilter(request, response);
         } catch (KindeAgentAuthException exception) {
             SecurityContextHolder.clearContext();

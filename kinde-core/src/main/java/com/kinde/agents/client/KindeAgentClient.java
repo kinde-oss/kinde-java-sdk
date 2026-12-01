@@ -275,6 +275,7 @@ public final class KindeAgentClient {
     }
 
     private void revoke(PendingRevocation pending) throws IOException, InterruptedException {
+        validateConfiguredCredentialIssuer(pending.issuer(), pending.token().clientId());
         String endpoint = discoverAuthorizationServer(pending.issuer()).revocationEndpoint();
         if (endpoint == null) {
             return;
@@ -308,6 +309,7 @@ public final class KindeAgentClient {
     }
 
     private KindeAgentToken refresh(String issuer, KindeAgentToken current) throws IOException, InterruptedException {
+        validateConfiguredCredentialIssuer(issuer, current.clientId());
         AuthorizationServer authorizationServer = discoverAuthorizationServer(issuer);
         Map<String, String> parameters = new LinkedHashMap<>();
         parameters.put("grant_type", "refresh_token");
@@ -340,6 +342,7 @@ public final class KindeAgentClient {
                     if (!store.deleteTokenIfUnchanged(issuer, options.getResourceUrl(), current)) {
                         return tokenAfterConcurrentRefresh(issuer);
                     }
+                    store.deleteRegistration(issuer, options.getRedirectUri());
                     KindeAgentRegistration renewed = register(authorizationServer);
                     store.saveRegistration(issuer, options.getRedirectUri(), renewed);
                     throw new KindeAgentAuthorizationRequiredException(
@@ -350,12 +353,12 @@ public final class KindeAgentClient {
         JsonNode body = readSuccessfulResponse(response, "Token refresh");
         KindeAgentToken refreshed = tokenFromResponse(body, new ClientIdentity(
                 current.clientId(), current.clientSecret(), current.tokenEndpointAuthMethod()));
-        if (refreshed.refreshToken() == null) {
+        if (refreshed.refreshToken() == null || refreshed.scope() == null) {
             refreshed = new KindeAgentToken(
                     refreshed.accessToken(),
-                    current.refreshToken(),
+                    refreshed.refreshToken() == null ? current.refreshToken() : refreshed.refreshToken(),
                     refreshed.expiresAt(),
-                    refreshed.scope(),
+                    refreshed.scope() == null ? current.scope() : refreshed.scope(),
                     current.clientId(),
                     current.clientSecret(),
                     current.tokenEndpointAuthMethod());
@@ -484,11 +487,13 @@ public final class KindeAgentClient {
             return new ClientIdentity(options.getClientMetadataUrl(), null, "none");
         }
         if (options.getClientId() != null) {
+            validateConfiguredCredentialIssuer(authorizationServer.issuer(), options.getClientId());
             return new ClientIdentity(
                     options.getClientId(),
                     options.getClientSecret(),
                     options.getClientSecret() == null ? "none" : "client_secret_basic");
         }
+
         String registrationEndpoint = authorizationServer.registrationEndpoint();
         if (registrationEndpoint == null) {
             throw new IOException("Authorization server supports neither CIMD nor dynamic registration; configure clientId");
@@ -501,6 +506,13 @@ public final class KindeAgentClient {
         }
         return new ClientIdentity(
                 registration.clientId(), registration.clientSecret(), registration.tokenEndpointAuthMethod());
+    }
+
+    private void validateConfiguredCredentialIssuer(String issuer, String clientId) throws IOException {
+        if (options.getClientSecret() != null && options.getClientId().equals(clientId)
+                && !options.getTrustedIssuer().equals(issuer)) {
+            throw new IOException("Discovered authorization server does not match trustedIssuer");
+        }
     }
 
     private KindeAgentRegistration register(AuthorizationServer authorizationServer)

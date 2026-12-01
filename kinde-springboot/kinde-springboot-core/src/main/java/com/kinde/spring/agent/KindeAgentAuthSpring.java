@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 
@@ -21,8 +22,12 @@ public final class KindeAgentAuthSpring {
             Jwt jwt;
             try {
                 jwt = jwtDecoder.decode(token);
-            } catch (JwtException exception) {
+            } catch (BadJwtException exception) {
                 throw invalidToken(exception);
+            } catch (JwtException exception) {
+                throw new KindeAgentAuthException(
+                        KindeAgentAuthException.Failure.AUTHORIZATION_SERVER_UNAVAILABLE,
+                        "JWT verification service is unavailable", exception);
             }
             List<String> audience = jwt.getAudience();
             if (!"RS256".equals(jwt.getHeaders().get("alg"))
