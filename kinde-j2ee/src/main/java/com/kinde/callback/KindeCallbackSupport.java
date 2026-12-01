@@ -20,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Locale;
+import java.util.Set;
 
 import static com.kinde.constants.KindeJ2eeConstants.AUTHORIZATION_URL;
 import static com.kinde.constants.KindeJ2eeConstants.KINDE_CALLBACK_ERROR;
@@ -205,33 +207,33 @@ public final class KindeCallbackSupport {
 
     /**
      * Appends the parameters Kinde returned in {@code reauth_state} to an authorization URL.
-     * For a step-up, parameters that would change the requirement or make it non-interactive
-     * ({@code acr_values}, {@code max_age}, {@code prompt}) are dropped: they come from the
-     * browser, and the requirement is the one the SDK set.
+     * They come from the browser, so the ones that tie the callback to this request
+     * ({@code state}, {@code nonce} and the PKCE challenge) are dropped, and for a step-up also
+     * those that would change the requirement or make it non-interactive ({@code acr_values},
+     * {@code max_age}, {@code prompt}).
      */
     public static String appendReauthParameters(String authorizationUrl, String reauthParameters, KindeAuthenticationAction action) {
-        String params = reauthParameters;
-        if (action == KindeAuthenticationAction.STEP_UP && params != null) {
-            StringBuilder kept = new StringBuilder();
-            for (String pair : params.split("&")) {
-                String name = pair.contains("=") ? pair.substring(0, pair.indexOf('=')) : pair;
-                String decoded = URLDecoder.decode(name, StandardCharsets.UTF_8).trim();
-                if (decoded.isEmpty() || STEP_UP_CONTROLLED.contains(decoded.toLowerCase(java.util.Locale.ROOT))) {
-                    continue;
-                }
-                if (kept.length() > 0) {
-                    kept.append('&');
-                }
-                kept.append(pair);
-            }
-            params = kept.toString();
-        }
-        if (params == null || params.isEmpty()) {
+        if (reauthParameters == null) {
             return authorizationUrl;
         }
-        return authorizationUrl + (authorizationUrl.contains("?") ? "&" : "?") + params;
+        StringBuilder url = new StringBuilder(authorizationUrl);
+        char separator = authorizationUrl.contains("?") ? '&' : '?';
+        for (String pair : reauthParameters.split("&")) {
+            String name = pair.contains("=") ? pair.substring(0, pair.indexOf('=')) : pair;
+            String decoded = URLDecoder.decode(name, StandardCharsets.UTF_8).trim().toLowerCase(Locale.ROOT);
+            if (decoded.isEmpty() || REQUEST_BOUND.contains(decoded)
+                    || (action == KindeAuthenticationAction.STEP_UP && STEP_UP_CONTROLLED.contains(decoded))) {
+                continue;
+            }
+            url.append(separator).append(pair);
+            separator = '&';
+        }
+        return url.toString();
     }
 
-    private static final java.util.Set<String> STEP_UP_CONTROLLED = java.util.Set.of(
+    private static final Set<String> REQUEST_BOUND = Set.of(
+            "state", KindeRequestParameters.NONCE, "code_challenge", "code_challenge_method");
+
+    private static final Set<String> STEP_UP_CONTROLLED = Set.of(
             KindeRequestParameters.ACR_VALUES, KindeRequestParameters.MAX_AGE, KindeRequestParameters.PROMPT);
 }

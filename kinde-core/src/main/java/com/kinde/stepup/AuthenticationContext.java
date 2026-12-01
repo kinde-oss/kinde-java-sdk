@@ -23,6 +23,9 @@ public final class AuthenticationContext {
     private static final AuthenticationContext EMPTY =
             new AuthenticationContext(null, Collections.emptyList(), null);
 
+    /** How far in the future, in seconds, an {@code auth_time} may be. */
+    private static final long CLOCK_SKEW_SECONDS = 60;
+
     private final AcrValue acr;
     private final List<String> amr;
     private final Long authTime;
@@ -43,8 +46,9 @@ public final class AuthenticationContext {
      *
      * <p>{@code auth_time} is read from the ID token first, because Kinde always sets it there
      * and only sets it on the access token when it can establish it. The access token is the
-     * fallback for each claim. Tokens with different {@code sub} claims never describe one
-     * authentication, so they give an empty context.
+     * fallback for each claim. An ID token is trusted only when it
+     * has a {@code sub}, and the same one as the access token when there is one; otherwise the
+     * context is empty.
      *
      * @param idTokenClaims claims of the ID token, or null
      * @param accessTokenClaims claims of the access token, or null
@@ -55,8 +59,8 @@ public final class AuthenticationContext {
             Map<String, Object> idTokenClaims,
             Map<String, Object> accessTokenClaims,
             boolean trustAuthTime) {
-        Function<String, Object> id = idTokenClaims == null ? key -> null : idTokenClaims::get;
-        Function<String, Object> access = accessTokenClaims == null ? key -> null : accessTokenClaims::get;
+        Function<String, Object> id = idTokenClaims == null ? null : idTokenClaims::get;
+        Function<String, Object> access = accessTokenClaims == null ? null : accessTokenClaims::get;
         return fromClaims(id, access, trustAuthTime);
     }
 
@@ -73,7 +77,7 @@ public final class AuthenticationContext {
 
         Object idSub = id.apply("sub");
         Object accessSub = access.apply("sub");
-        if (idSub != null && accessSub != null && !idSub.equals(accessSub)) {
+        if (idTokenClaims != null && (idSub == null || (accessTokenClaims != null && !idSub.equals(accessSub)))) {
             return EMPTY;
         }
 
@@ -131,7 +135,8 @@ public final class AuthenticationContext {
      * @param requiredAcr required context, or null for none. {@link AcrValue#PHR} also meets
      *        {@link AcrValue#MFA}. An absent {@code acr} meets no requirement.
      * @param maxAge maximum age of the last authentication in seconds, or null for none. A
-     *        missing {@code auth_time} meets no {@code maxAge} requirement. {@code 0} is almost
+     *        missing {@code auth_time}, or one more than a minute in the future, meets no
+     *        {@code maxAge} requirement. {@code 0} is almost
      *        never met; use a short window such as 60 instead.
      * @param clock the clock to read the current time from
      * @param leewaySeconds clock tolerance added to {@code maxAge}
@@ -151,8 +156,10 @@ public final class AuthenticationContext {
             if (authTime == null) {
                 return false;
             }
-            long now = clock.instant().getEpochSecond();
-            return now - authTime <= maxAge + leewaySeconds;
+            // A future auth_time is invalid, not "very recent". A little ahead is only the two
+            // clocks disagreeing, right after a sign-in.
+            long age = clock.instant().getEpochSecond() - authTime;
+            return age >= -Math.max(leewaySeconds, CLOCK_SKEW_SECONDS) && age <= maxAge + leewaySeconds;
         }
         return true;
     }

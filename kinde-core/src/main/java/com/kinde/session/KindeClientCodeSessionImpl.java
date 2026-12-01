@@ -8,6 +8,7 @@ import com.kinde.entitlements.KindeEntitlements;
 import com.kinde.guice.KindeAnnotations;
 import com.kinde.token.AccessToken;
 import com.kinde.token.IDToken;
+import com.kinde.token.IdTokenValidator;
 import com.kinde.token.KindeTokens;
 import com.kinde.token.RefreshToken;
 import com.kinde.user.UserInfo;
@@ -18,6 +19,7 @@ import com.nimbusds.oauth2.sdk.auth.Secret;
 import com.nimbusds.oauth2.sdk.http.HTTPRequest;
 import com.nimbusds.oauth2.sdk.http.HTTPResponse;
 import com.nimbusds.oauth2.sdk.id.ClientID;
+import com.nimbusds.oauth2.sdk.id.Issuer;
 import com.nimbusds.oauth2.sdk.token.BearerAccessToken;
 import com.nimbusds.openid.connect.sdk.UserInfoRequest;
 import com.nimbusds.openid.connect.sdk.UserInfoResponse;
@@ -25,6 +27,7 @@ import lombok.SneakyThrows;
 
 import org.checkerframework.checker.nullness.qual.Nullable;
 import java.net.URI;
+import java.time.Clock;
 
 /**
  * Implementation of KindeClientSession for authorization code-based sessions.
@@ -98,6 +101,12 @@ public class KindeClientCodeSessionImpl extends KindeClientSessionImpl {
 
         IDToken idToken = null;
         if (idTokenStr != null) {
+            // Its claims decide who signed in and how, so it must belong to this login
+            Issuer issuer = this.oidcMetaData.getOpMetadata().getIssuer();
+            IdTokenValidator.validate(idTokenStr, issuer == null ? null : issuer.getValue(),
+                    this.kindeConfig.clientId(),
+                    this.authorizationUrl == null ? null : this.authorizationUrl.getNonce(),
+                    Clock.systemUTC());
             idToken = IDToken.init(idTokenStr, true);
         }
 

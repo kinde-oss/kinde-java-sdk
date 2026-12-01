@@ -94,7 +94,7 @@ public class KindeClientCodeSessionImplTest {
                                         "  \"access_token\": \"" + testTokenGenerator.generateAccessToken() + "\",\n" +
                                         "  \"token_type\": \"Bearer\",\n" +
                                         "  \"expires_in\": 3600,\n" +
-                                        "  \"id_token\": \"" + testTokenGenerator.generateIdToken() + "\",\n" +
+                                        "  \"id_token\": \"" + JwtGenerator.generateIDToken("http://localhost:8089", "test") + "\",\n" +
                                         "  \"refresh_token\": \"" + testTokenGenerator.generateRefreshToken() + "\",\n" +
                                         "  \"scope\": \"openid profile email\"\n" +
                                         "}")));

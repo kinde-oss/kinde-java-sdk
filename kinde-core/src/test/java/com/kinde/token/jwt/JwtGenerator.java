@@ -161,8 +161,12 @@ public class JwtGenerator {
         return signedJWT.serialize();
     }
 
-    @SneakyThrows
     public static String generateIDToken() {
+        return generateIDToken("https://openid.net", "https://kinde.com");
+    }
+
+    @SneakyThrows
+    public static String generateIDToken(String issuer, String audience) {
         // generate a new signed token
         RSAKey rsaJWK = new RSAKeyGenerator(2048)
                 .keyID("123")
@@ -180,9 +184,9 @@ public class JwtGenerator {
         featureFlags.put("test_boolean",Boolean.valueOf(false));
 
         JWTClaimsSet jwtClaims = new JWTClaimsSet.Builder()
-                .issuer("https://openid.net")
+                .issuer(issuer)
                 .subject("test")
-                .audience(Arrays.asList("https://kinde.com"))
+                .audience(Arrays.asList(audience))
                 .expirationTime(new Date(now.getTime() + 1000*60*10)) // expires in 10 minutes
                 .notBeforeTime(now)
                 .issueTime(now)

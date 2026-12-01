@@ -11,4 +11,5 @@ public class KindeRequestParameters {
     public final static String ACR_VALUES = "acr_values";
     public final static String MAX_AGE = "max_age";
     public final static String PROMPT = "prompt";
+    public final static String NONCE = "nonce";
 }

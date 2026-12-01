@@ -123,6 +123,7 @@ public class KindeStepUpServletTest {
 
     private static KindeTokens tokensWith(String acr, Long authTime) {
         java.util.Map<String, Object> claims = new java.util.HashMap<>();
+        claims.put("sub", "kp_1");
         claims.put("acr", acr);
         claims.put("auth_time", authTime);
         KindeTokens tokens = mock(KindeTokens.class);

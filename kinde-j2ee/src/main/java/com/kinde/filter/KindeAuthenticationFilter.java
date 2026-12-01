@@ -76,18 +76,20 @@ public abstract class KindeAuthenticationFilter implements Filter {
         String code = req.getParameter("code");
         String invitationCode = optionalQueryParam(req, INVITATION_CODE);
         String connectionId = optionalQueryParam(req, CONNECTION_ID);
-        // The principal and the tokens come from one session attribute, so a callback completing
-        // in parallel cannot mix two sign-ins. The step-up check and the wrapped request both use
-        // this pair. A session without it fails the step-up check and goes through a step-up.
-        Object storedAuthentication = req.getSession().getAttribute(KINDE_AUTHENTICATION);
-        KindeAuthentication authentication = storedAuthentication instanceof KindeAuthentication
-                ? (KindeAuthentication) storedAuthentication : null;
-        Principal userPrincipal = authentication != null
-                ? authentication.getPrincipal()
-                : (Principal) req.getSession().getAttribute(AUTHENTICATED_USER);
-        KindeTokens sessionTokens = authentication != null ? authentication.getTokens() : null;
-        AuthorizationUrl authorizationUrl = KindeCallbackSupport.pendingAuthorization(req);
         boolean stepUp = kindeAuthenticationAction == KindeAuthenticationAction.STEP_UP;
+        Principal userPrincipal = (Principal) req.getSession().getAttribute(AUTHENTICATED_USER);
+        KindeTokens sessionTokens = null;
+        if (stepUp && userPrincipal != null) {
+            // The principal and the tokens come from one session attribute, so a callback
+            // completing in parallel cannot mix two sign-ins. The step-up check and the wrapped
+            // request both use this pair. A session without it goes through a step-up.
+            Object stored = req.getSession().getAttribute(KINDE_AUTHENTICATION);
+            if (stored instanceof KindeAuthentication) {
+                userPrincipal = ((KindeAuthentication) stored).getPrincipal();
+                sessionTokens = ((KindeAuthentication) stored).getTokens();
+            }
+        }
+        AuthorizationUrl authorizationUrl = KindeCallbackSupport.pendingAuthorization(req);
         String maxAgeText = requiredMaxAge == null ? null : String.valueOf(requiredMaxAge);
 
         // While an authorization is pending, a request carrying a code or an error is its

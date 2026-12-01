@@ -20,6 +20,7 @@ class AuthenticationContextTest {
 
     private static Map<String, Object> claims(Object... pairs) {
         Map<String, Object> map = new HashMap<>();
+        map.put("sub", "kp_1");
         for (int i = 0; i < pairs.length; i += 2) {
             map.put((String) pairs[i], pairs[i + 1]);
         }
@@ -131,5 +132,31 @@ class AuthenticationContextTest {
                 claims("acr", "mfa"), (Map<String, Object>) null, true);
         assertFalse(context.satisfies(AcrValue.MFA, 300, CLOCK, 0));
         assertTrue(context.satisfies(AcrValue.MFA, null, CLOCK, 0));
+    }
+
+    @Test
+    @DisplayName("an auth_time in the future meets no max_age, beyond a minute of clock skew")
+    void futureAuthTime() {
+        for (long ahead : new long[]{61, 86_400, Long.MAX_VALUE - NOW}) {
+            AuthenticationContext context = AuthenticationContext.fromClaims(
+                    claims("acr", "mfa", "auth_time", NOW + ahead), claims(), true);
+            assertFalse(context.satisfies(AcrValue.MFA, 300, CLOCK, 0), "ahead " + ahead);
+            assertTrue(context.satisfies(AcrValue.MFA, null, CLOCK, 0));
+        }
+        AuthenticationContext skewed = AuthenticationContext.fromClaims(
+                claims("auth_time", NOW + 60), claims(), true);
+        assertTrue(skewed.satisfies(null, 300, CLOCK, 0));
+    }
+
+    @Test
+    @DisplayName("an ID token is trusted only with the access token's sub")
+    void subjectRequired() {
+        Map<String, Object> noSub = new HashMap<>(Map.of("acr", "phr", "auth_time", NOW));
+        assertFalse(AuthenticationContext.fromClaims(noSub, claims(), true).satisfies(AcrValue.MFA, null));
+        assertFalse(AuthenticationContext.fromClaims(noSub, (Map<String, Object>) null, true).satisfies(AcrValue.MFA, null));
+        assertFalse(AuthenticationContext.fromClaims(claims("acr", "phr"), Map.of("x", "y"), true).satisfies(AcrValue.MFA, null));
+        assertTrue(AuthenticationContext.fromClaims(claims("acr", "phr"), claims(), true).satisfies(AcrValue.MFA, null));
+        // An access token on its own needs no sub
+        assertTrue(AuthenticationContext.fromClaims(null, Map.of("acr", "phr"), true).satisfies(AcrValue.MFA, null));
     }
 }

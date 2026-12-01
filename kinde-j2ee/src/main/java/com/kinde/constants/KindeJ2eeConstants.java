@@ -2,7 +2,7 @@ package com.kinde.constants;
 
 public class KindeJ2eeConstants {
     public final static String KINDE_TOKENS = "KINDE_TOKENS";
-    /** Session attribute holding the principal and tokens of the current sign-in as one {@link com.kinde.principal.KindeAuthentication}. */
+    /** Session attribute holding the principal and tokens of the current sign-in as one {@link com.kinde.principal.KindeAuthentication}. Used only while {@link #AUTHENTICATED_USER} is set. */
     public final static String KINDE_AUTHENTICATION = "KINDE_AUTHENTICATION";
     public final static String AUTHORIZATION_URL = "AuthorizationUrl";
     public final static String AUTHENTICATED_USER = "authenticatedUser";

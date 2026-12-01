@@ -47,6 +47,7 @@ public class KindeCallbackSupportTest {
 
     private static KindeTokens tokens(String acr, long authTime) {
         Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "kp_1");
         claims.put("acr", acr);
         claims.put("auth_time", authTime);
         KindeTokens tokens = mock(KindeTokens.class);

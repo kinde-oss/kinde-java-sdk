@@ -28,6 +28,8 @@ public class AuthorizationUrl {
      * must authenticate after this moment.
      */
     private final Long requestedAt;
+    /** The {@code nonce} sent with the request, or null if none, unknown or already consumed. */
+    private final String nonce;
 
     public AuthorizationUrl(URL url, CodeVerifier codeVerifier) {
         this(url, codeVerifier, null, null, null);
@@ -43,12 +45,18 @@ public class AuthorizationUrl {
 
     public AuthorizationUrl(URL url, CodeVerifier codeVerifier, String state, String acrValues, Integer maxAge,
                             Long requestedAt) {
+        this(url, codeVerifier, state, acrValues, maxAge, requestedAt, null);
+    }
+
+    public AuthorizationUrl(URL url, CodeVerifier codeVerifier, String state, String acrValues, Integer maxAge,
+                            Long requestedAt, String nonce) {
         this.url = url;
         this.codeVerifier = codeVerifier;
         this.state = state;
         this.acrValues = acrValues;
         this.maxAge = maxAge;
         this.requestedAt = requestedAt;
+        this.nonce = nonce;
     }
 
     /**
@@ -79,7 +87,7 @@ public class AuthorizationUrl {
     }
 
     /**
-     * Returns a copy without the {@code state} and code verifier, to keep once the callback
+     * Returns a copy without the {@code state}, code verifier and nonce, to keep once the callback
      * has been handled. No later callback can match it, so a response cannot be replayed.
      */
     public AuthorizationUrl consumed() {

@@ -204,4 +204,16 @@ class KindeClientSessionStepUpTest {
         assertFalse(session.isMaxAgeSupported());
         assertThrows(UnsupportedOperationException.class, () -> session.stepUp(StepUpRequest.of(AcrValue.MFA)));
     }
+
+    @Test
+    @DisplayName("code logins that request openid send a fresh nonce and keep it")
+    void loginCarriesNonce() {
+        AuthorizationUrl first = session(true).login();
+        AuthorizationUrl second = session(true).login();
+        assertEquals(query(first).get("nonce"), first.getNonce());
+        assertNotNull(first.getNonce());
+        assertNotEquals(first.getNonce(), second.getNonce());
+        assertNull(first.consumed().getNonce());
+        assertEquals("mine", session(true).authorizationUrlWithParameters(Map.of("nonce", "mine")).getNonce());
+    }
 }

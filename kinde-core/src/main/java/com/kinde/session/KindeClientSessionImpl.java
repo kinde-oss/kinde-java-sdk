@@ -35,6 +35,7 @@ import com.nimbusds.oauth2.sdk.id.ClientID;
 import com.nimbusds.oauth2.sdk.id.State;
 import com.nimbusds.oauth2.sdk.pkce.CodeChallengeMethod;
 import com.nimbusds.oauth2.sdk.pkce.CodeVerifier;
+import com.nimbusds.openid.connect.sdk.Nonce;
 import com.nimbusds.openid.connect.sdk.Prompt;
 import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata;
 import lombok.SneakyThrows;
@@ -47,6 +48,7 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.*;
 
 @Slf4j
@@ -258,6 +260,12 @@ public class KindeClientSessionImpl implements KindeClientSession {
             parameters.put(KindeRequestParameters.ORG_CODE, this.kindeConfig.orgCode());
         }
 
+        // The ID token must carry this value back (see IdTokenValidator)
+        String nonce = null;
+        if (this.kindeConfig.grantType() == AuthorizationType.CODE && scope.contains("openid")) {
+            nonce = parameters.computeIfAbsent(KindeRequestParameters.NONCE, key -> new Nonce().getValue());
+        }
+
         if (!parameters.isEmpty()) {
             parameters.forEach(builder::customParameter);
         }
@@ -269,7 +277,9 @@ public class KindeClientSessionImpl implements KindeClientSession {
                 codeVerifier,
                 state.getValue(),
                 acrValues,
-                maxAge == null ? null : Integer.valueOf(maxAge));
+                maxAge == null ? null : Integer.valueOf(maxAge),
+                Instant.now().getEpochSecond(),
+                nonce);
     }
 
     @Override

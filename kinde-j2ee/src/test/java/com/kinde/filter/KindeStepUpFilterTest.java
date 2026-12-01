@@ -102,6 +102,7 @@ public class KindeStepUpFilterTest {
 
     private static KindeTokens tokens(String acr, Long authTime) {
         Map<String, Object> claims = new HashMap<>();
+        claims.put("sub", "kp_1");
         claims.put("acr", acr);
         claims.put("auth_time", authTime);
         KindeTokens tokens = mock(KindeTokens.class);
@@ -127,6 +128,7 @@ public class KindeStepUpFilterTest {
         AuthorizationUrl consumed = url("state-123").consumed();
         KindeAuthentication authentication = new KindeAuthentication(principal, tokens);
         when(session.getAttribute(KINDE_AUTHENTICATION)).thenReturn(authentication);
+        when(session.getAttribute(AUTHENTICATED_USER)).thenReturn(mock(KindePrincipal.class));
         when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(consumed);
     }
 
@@ -153,7 +155,6 @@ public class KindeStepUpFilterTest {
         // One attribute holds both, so the pair cannot change between two reads
         verify(session, times(1)).getAttribute(KINDE_AUTHENTICATION);
         verify(session, never()).getAttribute(KINDE_TOKENS);
-        verify(session, never()).getAttribute(AUTHENTICATED_USER);
     }
 
     @Test
@@ -192,7 +193,7 @@ public class KindeStepUpFilterTest {
     @Test
     public void anExpiredLoginLinkRestartsTheStepUpNotAPlainLogin() throws Exception {
         String reauth = java.util.Base64.getUrlEncoder().encodeToString(
-                "login_hint=a%40b.c&acr_values=&max_age=99999&prompt=none&foo=bar".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                "login_hint=a%40b.c&acr_values=&max_age=99999&prompt=none&foo=bar&state=x&nonce=y&code_challenge=z".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         when(request.getParameter("error")).thenReturn("login_link_expired");
         when(request.getParameter("reauth_state")).thenReturn(reauth);
         when(mockSession.stepUp(any())).thenReturn(url("state-456"));
@@ -361,6 +362,7 @@ public class KindeStepUpFilterTest {
         Object authentication = stored.getValue();
         AuthorizationUrl consumed = pending.consumed();
         when(session.getAttribute(KINDE_AUTHENTICATION)).thenReturn(authentication);
+        when(session.getAttribute(AUTHENTICATED_USER)).thenReturn(mock(KindePrincipal.class));
         when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(consumed);
         when(request.getParameter("code")).thenReturn(null);
         when(request.getParameter("state")).thenReturn(null);
@@ -376,6 +378,7 @@ public class KindeStepUpFilterTest {
         KindeAuthentication authentication = new KindeAuthentication(principal("kp_1"), stored);
         AuthorizationUrl consumed = answered.consumed();
         when(session.getAttribute(KINDE_AUTHENTICATION)).thenReturn(authentication);
+        when(session.getAttribute(AUTHENTICATED_USER)).thenReturn(mock(KindePrincipal.class));
         when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(consumed);
         when(request.getParameter("code")).thenReturn(null);
         when(request.getParameter("state")).thenReturn(null);
@@ -638,5 +641,33 @@ public class KindeStepUpFilterTest {
         when(mockSession.stepUp(any())).thenThrow(new com.kinde.exceptions.StepUpNotSupportedException("off"));
         assertThrows(ServletException.class, () -> filter.doFilter(request, response, filterChain));
         verify(filterChain, times(2)).doFilter(any(ServletRequest.class), any(ServletResponse.class));
+    }
+
+    @Test
+    public void removingTheAuthenticatedUserSignsOutOfEveryFilter() throws Exception {
+        signedInWith(tokens("mfa", now() - 10));
+        when(session.getAttribute(AUTHENTICATED_USER)).thenReturn(null);
+        when(mockSession.login()).thenReturn(url("state-1"));
+        when(mockSession.stepUp(any())).thenReturn(url("state-2"));
+
+        new KindeLoginFilter().doFilter(request, response, filterChain);
+        filter.doFilter(request, response, filterChain);
+
+        verify(mockSession).login();
+        verify(mockSession).stepUp(any());
+        verify(filterChain, never()).doFilter(any(ServletRequest.class), any(ServletResponse.class));
+    }
+
+    @Test
+    public void aLoginFilterRunsAsTheAuthenticatedUserAttribute() throws Exception {
+        signedInWith(tokens("mfa", now() - 10));
+        KindePrincipal replaced = principal("kp_custom");
+        when(session.getAttribute(AUTHENTICATED_USER)).thenReturn(replaced);
+
+        new KindeLoginFilter().doFilter(request, response, filterChain);
+
+        ArgumentCaptor<ServletRequest> passed = ArgumentCaptor.forClass(ServletRequest.class);
+        verify(filterChain).doFilter(passed.capture(), any(ServletResponse.class));
+        assertSame(replaced, ((HttpServletRequest) passed.getValue()).getUserPrincipal());
     }
 }
