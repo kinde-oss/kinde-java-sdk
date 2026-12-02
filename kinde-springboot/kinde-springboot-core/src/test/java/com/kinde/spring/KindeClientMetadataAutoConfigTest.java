@@ -2,6 +2,8 @@ package com.kinde.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.kinde.agents.KindeAgentAuth;
 import com.kinde.spring.agent.KindeClientMetadataController;
@@ -14,6 +16,7 @@ import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class KindeClientMetadataAutoConfigTest {
     private final WebApplicationContextRunner runner = new WebApplicationContextRunner()
@@ -38,6 +41,44 @@ class KindeClientMetadataAutoConfigTest {
     @Test
     void rejectsIncorrectPublicPath() {
         runner.withPropertyValues("server.servlet.context-path=/different")
+                .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void servesMetadataUnderDispatcherServletPrefix() {
+        for (String servletPath : new String[] {"/api", "/api/"}) {
+            runner.withPropertyValues(
+                    "spring.mvc.servlet.path=" + servletPath,
+                    "kinde.agent-auth.client-metadata-url=https://agent.example.com/app/api/oauth/client.json")
+                    .run(context -> {
+                        assertThat(context).hasNotFailed();
+                        var mvc = MockMvcBuilders.standaloneSetup(context.getBean(KindeClientMetadataController.class))
+                                .addPlaceholderValue("kinde.agent-auth.client-metadata-path", "/oauth/client.json")
+                                .build();
+                        mvc.perform(get("/app/api/oauth/client.json").contextPath("/app").servletPath("/api"))
+                                .andExpect(status().isOk());
+                    });
+        }
+    }
+
+    @Test
+    void servesMetadataUnderRootDispatcherServlet() {
+        for (String servletPath : new String[] {"", "/"}) {
+            runner.withPropertyValues("spring.mvc.servlet.path=" + servletPath)
+                    .run(context -> {
+                        assertThat(context).hasNotFailed();
+                        var mvc = MockMvcBuilders.standaloneSetup(context.getBean(KindeClientMetadataController.class))
+                                .addPlaceholderValue("kinde.agent-auth.client-metadata-path", "/oauth/client.json")
+                                .build();
+                        mvc.perform(get("/app/oauth/client.json").contextPath("/app"))
+                                .andExpect(status().isOk());
+                    });
+        }
+    }
+
+    @Test
+    void rejectsPublicPathMissingDispatcherServletPrefix() {
+        runner.withPropertyValues("spring.mvc.servlet.path=/api")
                 .run(context -> assertThat(context).hasFailed());
     }
 

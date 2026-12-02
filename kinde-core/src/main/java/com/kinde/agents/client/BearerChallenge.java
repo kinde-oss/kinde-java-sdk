@@ -24,13 +24,58 @@ record BearerChallenge(Map<String, String> parameters) {
         if (headerValues == null) {
             return null;
         }
+        StringBuilder combined = new StringBuilder();
         for (String value : headerValues) {
-            BearerChallenge challenge = parse(value);
-            if (challenge != null) {
-                return challenge;
+            if (value != null) {
+                if (combined.length() > 0) {
+                    combined.append(',');
+                }
+                combined.append(value);
             }
         }
-        return null;
+        if (!hasUnclosedQuote(combined.toString())) {
+            return parse(combined.toString());
+        }
+        // Preserve recovery from a malformed field followed by another challenge.
+        combined.setLength(0);
+        for (String value : headerValues) {
+            if (value == null) {
+                continue;
+            }
+            if (hasUnclosedQuote(value)) {
+                BearerChallenge challenge = parse(combined.toString());
+                if (challenge != null) {
+                    return challenge;
+                }
+                combined.setLength(0);
+                challenge = parse(value);
+                if (challenge != null) {
+                    return challenge;
+                }
+            } else {
+                if (combined.length() > 0) {
+                    combined.append(',');
+                }
+                combined.append(value);
+            }
+        }
+        return parse(combined.toString());
+    }
+
+    private static boolean hasUnclosedQuote(String value) {
+        boolean quoted = false;
+        boolean escaped = false;
+        for (int i = 0; i < value.length(); i++) {
+            char character = value.charAt(i);
+            if (escaped) {
+                escaped = false;
+            } else if (quoted && character == '\\') {
+                escaped = true;
+            } else if (character == '"') {
+                quoted = !quoted;
+            }
+        }
+        return quoted;
     }
 
     private static BearerChallenge parse(String header) {

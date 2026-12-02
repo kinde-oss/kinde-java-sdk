@@ -23,6 +23,11 @@ public final class InMemoryKindeAgentStore implements KindeAgentStore {
     }
 
     @Override
+    public boolean deleteRegistrationIfUnchanged(String issuer, String redirectUri, KindeAgentRegistration expected) {
+        return registrations.remove(issuer + "\n" + redirectUri, expected);
+    }
+
+    @Override
     public KindeAgentToken getToken(String issuer, String resourceUrl) {
         return tokens.get(issuer + "\n" + resourceUrl);
     }

@@ -18,7 +18,8 @@ public class KindeClientMetadataAutoConfig {
     @Bean
     @ConditionalOnMissingBean
     KindeClientMetadataController kindeClientMetadataController(
-            KindeAgentAuthProperties properties, @Value("${server.servlet.context-path:}") String contextPath) {
-        return new KindeClientMetadataController(properties, contextPath);
+            KindeAgentAuthProperties properties, @Value("${server.servlet.context-path:}") String contextPath,
+            @Value("${spring.mvc.servlet.path:/}") String servletPath) {
+        return new KindeClientMetadataController(properties, contextPath, servletPath);
     }
 }

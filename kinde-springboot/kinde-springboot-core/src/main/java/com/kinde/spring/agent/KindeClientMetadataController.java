@@ -18,16 +18,24 @@ public final class KindeClientMetadataController {
     private final Map<String, Object> document;
 
     public KindeClientMetadataController(KindeAgentAuthProperties properties) {
-        this(properties, "");
+        this(properties, "", "");
+    }
+
+    public KindeClientMetadataController(KindeAgentAuthProperties properties, String contextPath) {
+        this(properties, contextPath, "");
     }
 
     @Autowired
     public KindeClientMetadataController(KindeAgentAuthProperties properties,
-            @Value("${server.servlet.context-path:}") String contextPath) {
+            @Value("${server.servlet.context-path:}") String contextPath,
+            @Value("${spring.mvc.servlet.path:/}") String servletPath) {
+        String servletPrefix = servletPath.endsWith("/")
+                ? servletPath.substring(0, servletPath.length() - 1) : servletPath;
         String metadataPath = URI.create(properties.getClientMetadataUrl()).getRawPath();
-        if (!metadataPath.equals(contextPath + properties.getClientMetadataPath())) {
+        if (!metadataPath.equals(contextPath + servletPrefix + properties.getClientMetadataPath())) {
             throw new IllegalArgumentException(
-                    "client-metadata-url path must equal the servlet context path plus client-metadata-path");
+                    "client-metadata-url path must equal the servlet context path plus DispatcherServlet prefix"
+                            + " plus client-metadata-path");
         }
         this.document = KindeClientMetadataDocument.build(
                 properties.getClientMetadataUrl(),

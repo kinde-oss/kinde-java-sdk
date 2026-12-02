@@ -174,11 +174,14 @@ KindeAgentToken token = client.completeAuthorization(code, state, issuer);
 
 `KindeClientMetadataDocument.build(...)` creates the CIMD JSON. Implement `KindeAgentStore`
 with encrypted, durable storage for production; the in-memory store is intended only for
-development and tests.
+development and tests. The default refresh lock coordinates clients sharing the same store
+instance. Stores shared across processes or instances must implement `withRefreshLock` with
+a distributed lock for each issuer and resource.
 
 Call the resource through the client so the bearer token is attached, refreshed when it
 is about to expire, and refreshed once more if the resource answers `401`. Tokens are
 only sent to `resourceUrl` (or paths below it):
+The supplied `HttpClient` must have automatic redirects disabled for `fetch`.
 
 ```java
 try {
@@ -197,7 +200,7 @@ revocation fails, retry `disconnect()` on the same client instance.
 
 Spring Boot can serve the CIMD document when `kinde.agent-auth.client-metadata-url` is
 set, even when resource-server authentication is disabled. Set `client-metadata-path`
-to the application-relative path (excluding any servlet context prefix), and provide
+to the application-relative path (excluding the servlet context and DispatcherServlet prefixes), and provide
 `client-metadata-name` and `redirect-uris`; the generated document is served at that
 path. A `KindeAgentClient` bean also enables the OAuth callback controller, configurable
 with `kinde.agent-client.callback-path`.

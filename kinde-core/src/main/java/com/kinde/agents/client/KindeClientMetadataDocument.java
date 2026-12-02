@@ -42,7 +42,7 @@ public final class KindeClientMetadataDocument {
         return Map.copyOf(document);
     }
 
-    private static URI validateClientId(String clientId) {
+    static URI validateClientId(String clientId) {
         if (clientId == null || clientId.isBlank()) {
             throw new IllegalArgumentException("clientId is required");
         }

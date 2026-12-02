@@ -1,0 +1,43 @@
+package com.kinde.agents.client;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class BearerChallengeTest {
+
+    @Test
+    void readsRepeatedFieldsAsOneChallengeWithoutCrossingTheNextScheme() {
+        BearerChallenge challenge = BearerChallenge.parse(List.of(
+                "Basic realm=\"x\", Bearer realm=\"docs, \\\"internal\\\"\"",
+                "error \t= \"insufficient_scope\"",
+                "scope=\"write\", Basic realm=\"other\", error=\"invalid_token\"",
+                "scope=\"wrong\""));
+
+        assertEquals("docs, \"internal\"", challenge.parameters().get("realm"));
+        assertEquals("insufficient_scope", challenge.error());
+        assertEquals("write", challenge.scope());
+        assertNull(BearerChallenge.parse(List.of(
+                "Bearer realm=\"docs\"", "Basic realm=\"other\", error=\"invalid_token\"")).error());
+    }
+
+    @Test
+    void combinesFieldValuesEvenInsideQuotedParameters() {
+        BearerChallenge challenge = BearerChallenge.parse(List.of(
+                "Bearer realm=\"docs", "internal\", error=\"insufficient_scope\"", "scope=\"write\""));
+
+        assertEquals("docs,internal", challenge.parameters().get("realm"));
+        assertEquals("insufficient_scope", challenge.error());
+        assertEquals("write", challenge.scope());
+    }
+
+    @Test
+    void skipsMalformedFieldBeforeAnotherChallenge() {
+        BearerChallenge challenge = BearerChallenge.parse(List.of(
+                "Bearer error=\"insufficient_scope", "Bearer error=\"invalid_token\""));
+
+        assertEquals("invalid_token", challenge.error());
+    }
+}

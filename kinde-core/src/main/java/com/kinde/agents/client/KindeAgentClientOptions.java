@@ -21,8 +21,10 @@ public final class KindeAgentClientOptions {
 
     private KindeAgentClientOptions(Builder builder) {
         this.resourceUrl = requireHttps(builder.resourceUrl, "resourceUrl");
-        this.clientMetadataUrl = builder.clientMetadataUrl == null
-                ? null : requireHttps(builder.clientMetadataUrl, "clientMetadataUrl");
+        this.clientMetadataUrl = builder.clientMetadataUrl;
+        if (clientMetadataUrl != null) {
+            KindeClientMetadataDocument.validateClientId(clientMetadataUrl);
+        }
         this.clientId = builder.clientId;
         this.clientSecret = builder.clientSecret;
         this.trustedIssuer = builder.trustedIssuer == null
