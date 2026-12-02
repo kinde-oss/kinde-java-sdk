@@ -265,7 +265,27 @@ class KindeAgentClientTest {
             return null;
         });
         dcrClient(http, new InMemoryKindeAgentStore()).beginAuthorization();
-        assertTrue(requests.stream().anyMatch(r -> r.uri().getPath().equals("/.well-known/oauth-protected-resource/mcp")));
+        var urls = requests.stream().map(r -> r.uri().toString()).toList();
+        int hinted = urls.indexOf(hint);
+        assertTrue(hinted >= 0);
+        assertTrue(urls.indexOf("https://api.example.com/.well-known/oauth-protected-resource/mcp") > hinted);
+    }
+
+    @Test
+    void invalidJsonAtHintFallsBackToWellKnownMetadata() throws Exception {
+        var requests = new ArrayList<HttpRequest>();
+        String hint = "https://api.example.com/hint";
+        var http = mockClient(requests, false, request -> {
+            if (request.uri().toString().equals(RESOURCE)) {
+                return response(401, "", "Bearer resource_metadata=\"" + hint + "\"");
+            }
+            return request.uri().toString().equals(hint) ? response(200, "<html>login</html>") : null;
+        });
+        dcrClient(http, new InMemoryKindeAgentStore()).beginAuthorization();
+        var urls = requests.stream().map(r -> r.uri().toString()).toList();
+        assertTrue(urls.indexOf(hint) >= 0);
+        assertTrue(urls.indexOf("https://api.example.com/.well-known/oauth-protected-resource/mcp")
+                > urls.indexOf(hint));
     }
 
     @Test
@@ -333,6 +353,39 @@ class KindeAgentClientTest {
         }).when(store).deleteRegistrationIfUnchanged(ISSUER, "http://127.0.0.1:53682/callback", previous);
         assertThrows(KindeAgentAuthorizationRequiredException.class, client::refresh);
         assertEquals(replacement, store.getRegistration(ISSUER, "http://127.0.0.1:53682/callback"));
+    }
+
+    @Test
+    void refreshReturnsNewGrantWhenRegistrationWasConcurrentlyReplaced() throws Exception {
+        var store = spy(new InMemoryKindeAgentStore());
+        var client = authorizedClient(mockClient(new ArrayList<>(), false, request ->
+                isRefresh(request) ? response(401, "{\"error\":\"invalid_client\"}") : null), store);
+        var previous = store.getRegistration(ISSUER, "http://127.0.0.1:53682/callback");
+        var replacement = new KindeAgentToken("new", "new-refresh",
+                java.time.Instant.now().plusSeconds(120).getEpochSecond(), "offline", "new-client", null, "none");
+        doAnswer(invocation -> {
+            store.saveToken(ISSUER, RESOURCE, replacement);
+            return false;
+        }).when(store).deleteRegistrationIfUnchanged(ISSUER, "http://127.0.0.1:53682/callback", previous);
+        assertEquals(replacement, client.refresh());
+    }
+
+    @Test
+    void rejectsRedirectingClientForOAuthTokenExchangeAndRevocation() throws Exception {
+        var requests = new ArrayList<HttpRequest>();
+        var http = mockClient(requests, false);
+        var client = dcrClient(http, new InMemoryKindeAgentStore());
+        var state = client.beginAuthorization().state();
+        when(http.followRedirects()).thenReturn(HttpClient.Redirect.ALWAYS);
+        assertThrows(IllegalStateException.class, () -> client.completeAuthorization("code", state));
+        assertFalse(requests.stream().anyMatch(r -> r.uri().getPath().endsWith("/token")));
+
+        when(http.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
+        var authorized = authorizedClient(http, new InMemoryKindeAgentStore());
+        when(http.followRedirects()).thenReturn(HttpClient.Redirect.NORMAL);
+        assertThrows(IllegalStateException.class, authorized::refresh);
+        assertThrows(IllegalStateException.class, authorized::disconnect);
+        assertFalse(requests.stream().anyMatch(r -> r.uri().getPath().endsWith("/revoke")));
     }
 
     @Test
@@ -614,6 +667,78 @@ class KindeAgentClientTest {
             assertEquals(one.get(5, java.util.concurrent.TimeUnit.SECONDS),
                     two.get(5, java.util.concurrent.TimeUnit.SECONDS));
             assertEquals(1, requests.stream().filter(KindeAgentClientTest::isRefreshQuietly).count());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void disconnectWaitsForRefreshAndRevokesTheRotatedGrant() throws Exception {
+        var requests = java.util.Collections.synchronizedList(new ArrayList<HttpRequest>());
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var disconnectStarted = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var refreshThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var store = spy(new InMemoryKindeAgentStore());
+        var http = mockClient(requests, false, request -> {
+            if (isRefresh(request)) {
+                refreshThread.set(Thread.currentThread());
+                started.countDown();
+                if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    throw new IOException("refresh test timed out");
+                }
+                return response(200, "{\"access_token\":\"rotated\",\"refresh_token\":\"rotated-refresh\",\"expires_in\":3600}");
+            }
+            return null;
+        });
+        var first = authorizedClient(http, store);
+        var second = dcrClient(http, store);
+        second.getStoredToken();
+        doAnswer(invocation -> {
+            if (started.getCount() == 0 && Thread.currentThread() != refreshThread.get()) {
+                disconnectStarted.countDown();
+            }
+            return invocation.callRealMethod();
+        }).when(store).withRefreshLock(org.mockito.ArgumentMatchers.eq(ISSUER),
+                org.mockito.ArgumentMatchers.eq(RESOURCE), any());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var refreshed = executor.submit(first::refresh);
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            var disconnect = executor.submit(() -> { second.disconnect(); return null; });
+            assertTrue(disconnectStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            release.countDown();
+            refreshed.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            disconnect.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            var revoke = requests.stream().filter(r -> r.uri().getPath().endsWith("/revoke")).findFirst().orElseThrow();
+            assertTrue(body(revoke).contains("rotated-refresh"));
+            assertNull(store.getToken(ISSUER, RESOURCE));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void refreshLocksDoNotBlockDifferentResources() throws Exception {
+        var store = new InMemoryKindeAgentStore();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> store.withRefreshLock(ISSUER, RESOURCE, () -> {
+                started.countDown();
+                if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    throw new IOException("lock test timed out");
+                }
+                return null;
+            }));
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            var second = executor.submit(() -> store.withRefreshLock(ISSUER, RESOURCE + "/other", () -> null));
+            second.get(3, java.util.concurrent.TimeUnit.SECONDS);
+            release.countDown();
+            first.get(5, java.util.concurrent.TimeUnit.SECONDS);
         } finally {
             release.countDown();
             executor.shutdownNow();

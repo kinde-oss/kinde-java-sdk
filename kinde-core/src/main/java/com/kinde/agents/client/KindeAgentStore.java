@@ -9,15 +9,11 @@ public interface KindeAgentStore {
     }
 
     /**
-     * Serializes refresh exchanges for this store. Shared stores used by multiple processes or store
-     * instances must override this with a distributed lock for the issuer and resource.
+     * Serializes refresh and disconnect operations for the same issuer and resource.
+     * Stores shared by multiple processes or instances must use a distributed lock.
      */
-    default KindeAgentToken withRefreshLock(String issuer, String resourceUrl, RefreshOperation operation)
-            throws IOException, InterruptedException {
-        synchronized (this) {
-            return operation.run();
-        }
-    }
+    KindeAgentToken withRefreshLock(String issuer, String resourceUrl, RefreshOperation operation)
+            throws IOException, InterruptedException;
 
     KindeAgentRegistration getRegistration(String issuer, String redirectUri);
 

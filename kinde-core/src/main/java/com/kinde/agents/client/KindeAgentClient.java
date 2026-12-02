@@ -102,6 +102,7 @@ public final class KindeAgentClient {
 
     public synchronized KindeAgentToken completeAuthorization(String code, String returnedState, String responseIssuer)
             throws IOException, InterruptedException {
+        requireNoRedirects();
         PendingAuthorization pending = returnedState == null ? null : pendingAuthorizations.remove(returnedState);
         if (pending == null || pending.createdAt().plus(PENDING_AUTHORIZATION_TTL).isBefore(Instant.now())
                 || !MessageDigest.isEqual(
@@ -180,9 +181,7 @@ public final class KindeAgentClient {
         if (!resourceCovers(options.getResourceUrl(), request.uri())) {
             throw new IllegalArgumentException("Agent tokens are only sent to the configured resourceUrl");
         }
-        if (httpClient.followRedirects() != HttpClient.Redirect.NEVER) {
-            throw new IllegalStateException("Authenticated requests require an HttpClient with redirects disabled");
-        }
+        requireNoRedirects();
         KindeAgentToken token = getAccessToken();
         HttpResponse.BodyHandler<T> resourceBodyHandler = info ->
                 info.statusCode() == 401 || isStepUp(info.statusCode(), BearerChallenge.parse(
@@ -291,15 +290,19 @@ public final class KindeAgentClient {
      * {@code forget} also clears the dynamic client registration.
      */
     public synchronized void disconnect(boolean forget) throws IOException, InterruptedException {
+        requireNoRedirects();
         String issuer = tokenIssuer();
         String resourceUrl = options.getResourceUrl();
-        KindeAgentToken token = store.getToken(issuer, resourceUrl);
-        if (token != null) {
-            if (!store.deleteTokenIfUnchanged(issuer, resourceUrl, token)) {
-                throw new IOException("The stored token changed during disconnect; retry disconnect");
+        store.withRefreshLock(issuer, resourceUrl, () -> {
+            KindeAgentToken token = store.getToken(issuer, resourceUrl);
+            if (token != null) {
+                if (!store.deleteTokenIfUnchanged(issuer, resourceUrl, token)) {
+                    throw new IOException("The stored token changed during disconnect; retry disconnect");
+                }
+                pendingRevocations.add(new PendingRevocation(issuer, token));
             }
-            pendingRevocations.add(new PendingRevocation(issuer, token));
-        }
+            return token;
+        });
         if (forget) {
             store.deleteRegistration(issuer, options.getRedirectUri());
         }
@@ -402,6 +405,10 @@ public final class KindeAgentClient {
                         return tokenAfterConcurrentRefresh(issuer);
                     }
                     if (!store.deleteRegistrationIfUnchanged(issuer, options.getRedirectUri(), registration)) {
+                        KindeAgentToken replacement = store.getToken(issuer, options.getResourceUrl());
+                        if (replacement != null && replacement.expiresAt() > Instant.now().getEpochSecond()) {
+                            return replacement;
+                        }
                         throw new KindeAgentAuthorizationRequiredException(
                                 "Dynamic client registration changed; begin authorization again");
                     }
@@ -481,7 +488,23 @@ public final class KindeAgentClient {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 continue;
             }
-            JsonNode document = OBJECT_MAPPER.readTree(response.body());
+            JsonNode document;
+            try {
+                document = OBJECT_MAPPER.readTree(response.body());
+                if (document == null) {
+                    throw new IOException("Protected resource metadata is empty");
+                }
+            } catch (IOException exception) {
+                if (!candidate.equals(resourceMetadataUrl)) {
+                    throw exception;
+                }
+                if (probeFailure == null) {
+                    probeFailure = exception;
+                } else {
+                    probeFailure.addSuppressed(exception);
+                }
+                continue;
+            }
             String advertisedResource = document.path("resource").asText(null);
             JsonNode servers = document.path("authorization_servers");
             if (!options.getResourceUrl().equals(advertisedResource)
@@ -628,6 +651,7 @@ public final class KindeAgentClient {
 
     private HttpResponse<String> postForm(String endpoint, Map<String, String> parameters, String authorization)
             throws IOException, InterruptedException {
+        requireNoRedirects();
         HttpRequest.Builder request = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint))
                 .timeout(options.getRequestTimeout())
@@ -637,6 +661,12 @@ public final class KindeAgentClient {
             request.header("Authorization", authorization);
         }
         return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private void requireNoRedirects() {
+        if (httpClient.followRedirects() != HttpClient.Redirect.NEVER) {
+            throw new IllegalStateException("Authenticated requests require an HttpClient with redirects disabled");
+        }
     }
 
     private boolean forgetRegistration(String issuer, String redirectUri, String clientId) {

@@ -27,6 +27,13 @@ record BearerChallenge(Map<String, String> parameters) {
         StringBuilder combined = new StringBuilder();
         for (String value : headerValues) {
             if (value != null) {
+                if (hasUnclosedQuote(combined.toString()) && startsChallenge(value)) {
+                    BearerChallenge challenge = parse(combined.toString());
+                    if (challenge != null) {
+                        return challenge;
+                    }
+                    combined.setLength(0);
+                }
                 if (combined.length() > 0) {
                     combined.append(',');
                 }
@@ -60,6 +67,16 @@ record BearerChallenge(Map<String, String> parameters) {
             }
         }
         return parse(combined.toString());
+    }
+
+    private static boolean startsChallenge(String value) {
+        int start = skip(value, 0, " \t");
+        int end = start;
+        while (end < value.length() && " \t,=\"".indexOf(value.charAt(end)) < 0) {
+            end++;
+        }
+        int next = skip(value, end, " \t");
+        return end > start && next > end && next < value.length() && value.charAt(next) != '=';
     }
 
     private static boolean hasUnclosedQuote(String value) {

@@ -1,11 +1,40 @@
 package com.kinde.agents.client;
 
+import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 public final class InMemoryKindeAgentStore implements KindeAgentStore {
     private final ConcurrentMap<String, KindeAgentRegistration> registrations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, KindeAgentToken> tokens = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, LockEntry> refreshLocks = new ConcurrentHashMap<>();
+
+    private static final class LockEntry {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int users;
+    }
+
+    @Override
+    public KindeAgentToken withRefreshLock(String issuer, String resourceUrl, RefreshOperation operation)
+            throws IOException, InterruptedException {
+        String key = issuer + "\n" + resourceUrl;
+        LockEntry entry = refreshLocks.compute(key, (ignored, current) -> {
+            LockEntry result = current == null ? new LockEntry() : current;
+            result.users++;
+            return result;
+        });
+        try {
+            entry.lock.lockInterruptibly();
+            try {
+                return operation.run();
+            } finally {
+                entry.lock.unlock();
+            }
+        } finally {
+            refreshLocks.compute(key, (ignored, current) -> --current.users == 0 ? null : current);
+        }
+    }
 
     @Override
     public KindeAgentRegistration getRegistration(String issuer, String redirectUri) {

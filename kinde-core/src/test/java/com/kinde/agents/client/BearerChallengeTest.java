@@ -40,4 +40,13 @@ class BearerChallengeTest {
 
         assertEquals("invalid_token", challenge.error());
     }
+
+    @Test
+    void malformedFieldsDoNotHideAValidChallenge() {
+        BearerChallenge challenge = BearerChallenge.parse(List.of(
+                "Basic realm=\"bad", "Bearer error=\"insufficient_scope\", scope=\"write\"",
+                "Basic realm=\"also bad"));
+        assertEquals("insufficient_scope", challenge.error());
+        assertEquals("write", challenge.scope());
+    }
 }

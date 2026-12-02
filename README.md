@@ -174,14 +174,13 @@ KindeAgentToken token = client.completeAuthorization(code, state, issuer);
 
 `KindeClientMetadataDocument.build(...)` creates the CIMD JSON. Implement `KindeAgentStore`
 with encrypted, durable storage for production; the in-memory store is intended only for
-development and tests. The default refresh lock coordinates clients sharing the same store
-instance. Stores shared across processes or instances must implement `withRefreshLock` with
-a distributed lock for each issuer and resource.
+development and tests. Implement `withRefreshLock` per issuer and resource; stores shared
+across processes or instances must use a distributed lock.
 
 Call the resource through the client so the bearer token is attached, refreshed when it
 is about to expire, and refreshed once more if the resource answers `401`. Tokens are
 only sent to `resourceUrl` (or paths below it):
-The supplied `HttpClient` must have automatic redirects disabled for `fetch`.
+The supplied `HttpClient` must have automatic redirects disabled for `fetch` and OAuth form requests.
 
 ```java
 try {
