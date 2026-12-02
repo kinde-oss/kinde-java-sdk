@@ -13,6 +13,11 @@ import com.kinde.client.OidcMetaData;
 import com.kinde.config.KindeConfig;
 import com.kinde.entitlements.KindeEntitlements;
 import com.kinde.exceptions.KindeClientSessionException;
+import com.kinde.exceptions.StepUpNotSupportedException;
+import com.kinde.stepup.AcrValue;
+import com.kinde.stepup.StepUp;
+import com.kinde.stepup.StepUpRequest;
+import com.kinde.stepup.StepUpSupport;
 import com.kinde.token.KindeTokens;
 import com.kinde.token.KindeTokenFactoryImpl;
 import com.kinde.token.KindeToken;
@@ -30,7 +35,9 @@ import com.nimbusds.oauth2.sdk.id.ClientID;
 import com.nimbusds.oauth2.sdk.id.State;
 import com.nimbusds.oauth2.sdk.pkce.CodeChallengeMethod;
 import com.nimbusds.oauth2.sdk.pkce.CodeVerifier;
+import com.nimbusds.openid.connect.sdk.Nonce;
 import com.nimbusds.openid.connect.sdk.Prompt;
+import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
@@ -41,6 +48,7 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.*;
 
 @Slf4j
@@ -201,7 +209,20 @@ public class KindeClientSessionImpl implements KindeClientSession {
 
     @Override
     @SneakyThrows
-    public AuthorizationUrl authorizationUrlWithParameters(Map<String, String> parameters) {
+    public AuthorizationUrl authorizationUrlWithParameters(Map<String, String> requestParameters) {
+        Map<String, String> parameters = requestParameters == null ? new HashMap<>() : new HashMap<>(requestParameters);
+
+        // Never send an unset or malformed step-up parameter: Kinde reads a malformed
+        // max_age as "re-authenticate", which would hide the bug
+        String acrValues = StepUp.normalizeAcrValuesParameter(parameters.remove(KindeRequestParameters.ACR_VALUES));
+        if (acrValues != null) {
+            parameters.put(KindeRequestParameters.ACR_VALUES, acrValues);
+        }
+        String maxAge = StepUp.normalizeMaxAgeParameter(parameters.remove(KindeRequestParameters.MAX_AGE));
+        if (maxAge != null) {
+            parameters.put(KindeRequestParameters.MAX_AGE, maxAge);
+        }
+
         URI authzEndpoint = this.oidcMetaData.getOpMetadata().getAuthorizationEndpointURI();
         ClientID clientID = new ClientID(this.kindeConfig.clientId());
         Scope scope = new Scope();
@@ -239,13 +260,93 @@ public class KindeClientSessionImpl implements KindeClientSession {
             parameters.put(KindeRequestParameters.ORG_CODE, this.kindeConfig.orgCode());
         }
 
+        // The ID token must carry this value back (see IdTokenValidator)
+        String nonce = null;
+        if (this.kindeConfig.grantType() == AuthorizationType.CODE && scope.contains("openid")) {
+            nonce = parameters.computeIfAbsent(KindeRequestParameters.NONCE, key -> new Nonce().getValue());
+        }
+
         if (!parameters.isEmpty()) {
             parameters.forEach(builder::customParameter);
         }
 
         AuthorizationRequest request = builder.build();
 
-        return new AuthorizationUrl(request.toURI().toURL(), codeVerifier);
+        return new AuthorizationUrl(
+                request.toURI().toURL(),
+                codeVerifier,
+                state.getValue(),
+                acrValues,
+                maxAge == null ? null : Integer.valueOf(maxAge),
+                Instant.now().getEpochSecond(),
+                nonce);
+    }
+
+    @Override
+    public AuthorizationUrl stepUp(StepUpRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("stepUp requires a StepUpRequest");
+        }
+        Map<String, String> parameters = new HashMap<>(request.getParameters());
+
+        // Kinde cannot collect a factor without showing a screen
+        if (StepUp.promptIncludesNone(parameters.get(KindeRequestParameters.PROMPT))) {
+            throw new IllegalArgumentException(
+                    "stepUp cannot be used with prompt=none: step-up authentication is interactive");
+        }
+
+        // Work out what will be sent. Raw parameters override the typed options.
+        String acrValues = request.getAcrValues().orElse(null);
+        String passthroughAcr = StepUp.normalizeAcrValuesParameter(parameters.remove(KindeRequestParameters.ACR_VALUES));
+        if (passthroughAcr != null) {
+            // Kinde silently ignores unrecognised values, which would skip the step-up
+            if (AcrValue.strongest(passthroughAcr).isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Unsupported acr_values '" + passthroughAcr + "'. Expected 'mfa' or 'phr'");
+            }
+            acrValues = passthroughAcr;
+        }
+
+        String maxAge = request.getMaxAge().map(String::valueOf).orElse(null);
+        String passthroughMaxAge = StepUp.normalizeMaxAgeParameter(parameters.remove(KindeRequestParameters.MAX_AGE));
+        if (passthroughMaxAge != null) {
+            maxAge = passthroughMaxAge;
+        }
+
+        if (acrValues == null && maxAge == null) {
+            throw new IllegalArgumentException("stepUp requires acr values, a max age, or both");
+        }
+
+        // Sending what Kinde does not act on would fail, or bring the user back unchanged and
+        // let a guard that asks again redirect in a loop
+        StepUpSupport support = stepUpSupport();
+        if (!support.maxAge()) {
+            throw new StepUpNotSupportedException(
+                    "Step-up authentication is turned off on this Kinde environment: its discovery document lists "
+                            + "neither acr_values_supported nor the acr, amr and auth_time claims, so acr_values and "
+                            + "max_age would be ignored. To force a fresh sign-in there, start a login with prompt=login.");
+        }
+        if (acrValues != null && !support.acrValues()) {
+            throw new StepUpNotSupportedException(
+                    "acr_values is not included in the plan of this Kinde business: its discovery document has no "
+                            + "acr_values_supported. Request only max_age, which works on every plan, or upgrade the "
+                            + "plan (the discovery document can take up to an hour to show an upgrade).");
+        }
+
+        if (acrValues != null) {
+            parameters.put(KindeRequestParameters.ACR_VALUES, acrValues);
+        }
+        if (maxAge != null) {
+            parameters.put(KindeRequestParameters.MAX_AGE, maxAge);
+        }
+        parameters.put("supports_reauth", "true");
+        return authorizationUrlWithParameters(parameters);
+    }
+
+    @Override
+    public StepUpSupport stepUpSupport() {
+        OIDCProviderMetadata metadata = this.oidcMetaData.getOpMetadata();
+        return StepUpSupport.fromDiscovery(metadata.getACRs(), metadata.getClaims());
     }
 
     @Override

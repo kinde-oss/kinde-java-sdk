@@ -3,7 +3,9 @@ package com.kinde.servlet;
 import com.kinde.KindeClientSession;
 import com.kinde.authorization.AuthorizationType;
 import com.kinde.authorization.AuthorizationUrl;
+import com.kinde.callback.KindeCallbackSupport;
 import com.kinde.constants.KindeAuthenticationAction;
+import com.kinde.principal.KindeAuthentication;
 import com.kinde.principal.KindePrincipal;
 import com.kinde.token.KindeTokens;
 import com.kinde.user.UserInfo;
@@ -33,11 +35,15 @@ public class KindeAuthenticationServlet extends HttpServlet {
                     String normalized = reauthStateParam.replaceAll("\\s", "");
                     String urlParams = new String(Base64.getUrlDecoder().decode(normalized), StandardCharsets.UTF_8);
                     KindeClientSession kindeClientSession = createKindeClientSession(req);
-                    AuthorizationUrl authorizationUrl = kindeClientSession.login();
+                    // A step-up restarts as the same step-up, never as an ordinary login
+                    AuthorizationUrl pending = KindeCallbackSupport.pendingAuthorization(req);
+                    AuthorizationUrl authorizationUrl = KindeCallbackSupport.restartAfterExpiredLink(
+                            kindeClientSession, kindeAuthenticationAction, pending, null, null);
                     req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl);
-                    String redirectUrl = authorizationUrl.getUrl().toString();
-                    redirectUrl = redirectUrl + (redirectUrl.contains("?") ? "&" : "?") + urlParams;
-                    resp.sendRedirect(redirectUrl);
+                    resp.sendRedirect(KindeCallbackSupport.appendReauthParameters(
+                            authorizationUrl.getUrl().toString(), urlParams,
+                            KindeCallbackSupport.hasRequirement(authorizationUrl)
+                                    ? KindeAuthenticationAction.STEP_UP : kindeAuthenticationAction));
                     return;
                 } catch (IllegalArgumentException ex) {
                     throw new ServletException("Error parsing reauth state: " + ex.getMessage(), ex);
@@ -46,6 +52,12 @@ public class KindeAuthenticationServlet extends HttpServlet {
         }
 
         String code = req.getParameter("code");
+        if (errorParam != null && !errorParam.isBlank()) {
+            // Kinde returned an OAuth error (for example unmet_authentication_requirements after
+            // a step-up). The state is validated first; the session's tokens are left untouched.
+            KindeCallbackSupport.validateCallback(req, KindeCallbackSupport.pendingAuthorization(req));
+            throw new ServletException("Authorization failed: " + errorParam);
+        }
         String invitationCode = optionalQueryParam(req, INVITATION_CODE);
         String connectionId = optionalQueryParam(req, CONNECTION_ID);
         if (code == null) {
@@ -62,20 +74,53 @@ public class KindeAuthenticationServlet extends HttpServlet {
             resp.sendRedirect(authorizationUrl.getUrl().toString());
         } else {
             // Exchange the authorization code for an access token
+            AuthorizationUrl authorizationUrl = KindeCallbackSupport.pendingAuthorization(req);
+            KindeCallbackSupport.validateCallback(req, authorizationUrl);
             try {
-                AuthorizationUrl authorizationUrl = (AuthorizationUrl)req.getSession().getAttribute(AUTHORIZATION_URL);
                 String postLoginUrl = (String)req.getSession().getAttribute(POST_LOGIN_URL);
                 KindeClientSession kindeClientSession = KindeSingleton.getInstance().getKindeClient().initClientSession(code,authorizationUrl);
                 KindeTokens kindeTokens = kindeClientSession.retrieveTokens();
+                // A step-up callback succeeds only if the new tokens meet what was asked for;
+                // otherwise nothing is stored and the existing session is kept
+                if (KindeCallbackSupport.hasRequirement(authorizationUrl)) {
+                    String acrValues = authorizationUrl.getAcrValues();
+                    Integer maxAge = authorizationUrl.getMaxAge();
+                    KindeCallbackSupport.CallbackResult result = KindeCallbackSupport.checkCallback(
+                            kindeTokens, acrValues, maxAge, authorizationUrl, kindeClientSession.isMaxAgeSupported());
+                    if (result != KindeCallbackSupport.CallbackResult.MET) {
+                        // The answer has arrived: the same callback cannot be replayed
+                        req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl.consumed());
+                    }
+                    if (result == KindeCallbackSupport.CallbackResult.UNMET) {
+                        throw KindeCallbackSupport.unmetRequirement(acrValues, maxAge);
+                    }
+                    if (result == KindeCallbackSupport.CallbackResult.EXPIRED_IN_FLIGHT) {
+                        AuthorizationUrl restarted = KindeCallbackSupport.startStepUp(
+                                createKindeClientSession(req,
+                                        KindeCallbackSupport.pendingParameter(authorizationUrl, ORG_CODE),
+                                        KindeCallbackSupport.pendingParameter(authorizationUrl, LANG)),
+                                acrValues, String.valueOf(maxAge));
+                        req.getSession().setAttribute(AUTHORIZATION_URL, restarted);
+                        resp.sendRedirect(restarted.getUrl().toString());
+                        return;
+                    }
+                }
                 req.getSession().setAttribute(KINDE_TOKENS,kindeTokens);
                 req.getSession().setAttribute(ACCESS_TOKEN,kindeTokens.getAccessToken());
                 UserInfo userInfo = kindeClientSession.retrieveUserInfo();
                 Principal principal = new KindePrincipal(kindeTokens.getAccessToken().getUser(), kindeTokens.getAccessToken().getPermissions(), userInfo);
                 req.getSession().setAttribute(AUTHENTICATED_USER,principal);
                 req.getSession().setAttribute(ID_TOKEN,kindeTokens.getIdToken());
+                // The new tokens replace all of the stored ones, so nothing issued before this
+                // authorization (such as a refresh token from before a step-up) is left behind
                 req.getSession().setAttribute(REFRESH_TOKEN,kindeTokens.getRefreshToken());
+                req.getSession().setAttribute(KINDE_AUTHENTICATION, new KindeAuthentication(principal, kindeTokens));
+                // Single use: the same callback cannot be replayed
+                req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl.consumed());
 
                 resp.sendRedirect(postLoginUrl);
+            } catch (ServletException e) {
+                throw e;
             } catch (Exception e) {
                 throw new ServletException("OAuth token exchange failed", e);
             }
@@ -107,6 +152,10 @@ public class KindeAuthenticationServlet extends HttpServlet {
                     ? kindeClientSession.createOrg(orgName.trim(), invitationCode, connectionId)
                     : kindeClientSession.createOrg(orgName.trim(), invitationCode);
         }
+        if (kindeAuthenticationAction == KindeAuthenticationAction.STEP_UP) {
+            return KindeCallbackSupport.startStepUp(
+                    kindeClientSession, optionalQueryParam(req, ACR_VALUES), optionalQueryParam(req, MAX_AGE));
+        }
         throw new ServletException("Unknown authentication action: " + kindeAuthenticationAction);
     }
 
@@ -116,13 +165,17 @@ public class KindeAuthenticationServlet extends HttpServlet {
     }
 
     private static KindeClientSession createKindeClientSession(HttpServletRequest req) {
+        return createKindeClientSession(req, req.getParameter(ORG_CODE), req.getParameter(LANG));
+    }
+
+    private static KindeClientSession createKindeClientSession(HttpServletRequest req, String orgCode, String lang) {
         return KindeSingleton
                 .getInstance()
                 .getKindeClientBuilder()
                 .redirectUri(req.getRequestURL().toString())
                 .grantType(AuthorizationType.CODE)
-                .orgCode(req.getParameter(ORG_CODE))
-                .lang(req.getParameter(LANG))
+                .orgCode(orgCode)
+                .lang(lang)
                 .scopes(SCOPE)
                 .build()
                 .clientSession();
