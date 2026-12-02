@@ -38,12 +38,12 @@ public class KindeAuthenticationServlet extends HttpServlet {
                     // A step-up restarts as the same step-up, never as an ordinary login
                     AuthorizationUrl pending = KindeCallbackSupport.pendingAuthorization(req);
                     AuthorizationUrl authorizationUrl = KindeCallbackSupport.restartAfterExpiredLink(
-                            kindeClientSession, kindeAuthenticationAction,
-                            pending == null ? null : pending.getAcrValues(),
-                            pending == null || pending.getMaxAge() == null ? null : String.valueOf(pending.getMaxAge()));
+                            kindeClientSession, kindeAuthenticationAction, pending, null, null);
                     req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl);
                     resp.sendRedirect(KindeCallbackSupport.appendReauthParameters(
-                            authorizationUrl.getUrl().toString(), urlParams, kindeAuthenticationAction));
+                            authorizationUrl.getUrl().toString(), urlParams,
+                            KindeCallbackSupport.hasRequirement(authorizationUrl)
+                                    ? KindeAuthenticationAction.STEP_UP : kindeAuthenticationAction));
                     return;
                 } catch (IllegalArgumentException ex) {
                     throw new ServletException("Error parsing reauth state: " + ex.getMessage(), ex);

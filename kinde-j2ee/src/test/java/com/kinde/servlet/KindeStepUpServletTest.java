@@ -365,4 +365,20 @@ public class KindeStepUpServletTest {
         verify(session, never()).setAttribute(eq(KINDE_TOKENS), any());
         verify(session, never()).setAttribute(eq(KINDE_AUTHENTICATION), any());
     }
+
+    @Test
+    public void aLoginServletKeepsAPendingStepUpWhenTheLoginLinkExpired() throws Exception {
+        String reauth = java.util.Base64.getUrlEncoder().encodeToString("foo=bar".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(request.getParameter("error")).thenReturn("login_link_expired");
+        when(request.getParameter("reauth_state")).thenReturn(reauth);
+        when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(pending());
+        when(mockSession.stepUp(any())).thenReturn(pending());
+
+        servlet.doGet(request, response, KindeAuthenticationAction.LOGIN);
+
+        ArgumentCaptor<StepUpRequest> captor = ArgumentCaptor.forClass(StepUpRequest.class);
+        verify(mockSession).stepUp(captor.capture());
+        assertEquals(Optional.of("mfa"), captor.getValue().getAcrValues());
+        verify(mockSession, never()).login();
+    }
 }

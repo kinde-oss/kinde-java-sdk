@@ -69,7 +69,6 @@ class IdTokenValidatorTest {
     @DisplayName("a token issued to this client for this login passes")
     void accepted() throws Exception {
         validate(claims(), "n-1");
-        validate(claims().issuer(ISSUER + "/"), "n-1");
         validate(claims().audience(java.util.List.of("other", "client")), "n-1");
         validate(claims().expirationTime(Date.from(NOW.minusSeconds(60))), "n-1");
     }
@@ -79,6 +78,7 @@ class IdTokenValidatorTest {
     void rejectedTokens() {
         rejected("environment", claims().issuer("https://evil.example"));
         rejected("environment", claims().issuer(null));
+        rejected("environment", claims().issuer(ISSUER + "/"));
         rejected("client", claims().audience("other"));
         rejected("client", claims().audience((String) null));
         rejected("expired", claims().expirationTime(Date.from(NOW.minusSeconds(61))));

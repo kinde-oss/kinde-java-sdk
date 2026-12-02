@@ -159,7 +159,7 @@ public final class AuthenticationContext {
             // A future auth_time is invalid, not "very recent". A little ahead is only the two
             // clocks disagreeing, right after a sign-in.
             long age = clock.instant().getEpochSecond() - authTime;
-            return age >= -Math.max(leewaySeconds, CLOCK_SKEW_SECONDS) && age <= maxAge + leewaySeconds;
+            return age >= -CLOCK_SKEW_SECONDS && age <= maxAge + leewaySeconds;
         }
         return true;
     }

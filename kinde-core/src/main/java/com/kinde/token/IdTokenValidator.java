@@ -13,7 +13,7 @@ import java.util.List;
 
 /**
  * Checks that an ID token from the token endpoint was issued by this Kinde environment, to this
- * client, for this login (OpenID Connect Core 3.1.3.7). The signature is not verified here: the
+ * client, for this login (OpenID Connect Core 3.1.3.7). The issuer must match exactly. The signature is not verified here: the
  * token comes straight from the token endpoint over TLS.
  */
 public final class IdTokenValidator {
@@ -43,7 +43,7 @@ public final class IdTokenValidator {
             throw new InvalidIdTokenException("Invalid ID token: it could not be parsed", e);
         }
         if (issuer == null || claims.getIssuer() == null
-                || !withoutTrailingSlash(issuer).equals(withoutTrailingSlash(claims.getIssuer()))) {
+                || !issuer.equals(claims.getIssuer())) {
             throw new InvalidIdTokenException("Invalid ID token: it was not issued by the configured Kinde environment");
         }
         List<String> audience = claims.getAudience();
@@ -58,9 +58,5 @@ public final class IdTokenValidator {
                 nonce.getBytes(StandardCharsets.UTF_8), tokenNonce.getBytes(StandardCharsets.UTF_8)))) {
             throw new InvalidIdTokenException("Invalid ID token: its nonce is not the one sent with this login");
         }
-    }
-
-    private static String withoutTrailingSlash(String value) {
-        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
     }
 }

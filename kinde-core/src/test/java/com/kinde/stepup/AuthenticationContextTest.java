@@ -159,4 +159,15 @@ class AuthenticationContextTest {
         // An access token on its own needs no sub
         assertTrue(AuthenticationContext.fromClaims(null, Map.of("acr", "phr"), true).satisfies(AcrValue.MFA, null));
     }
+
+    @Test
+    @DisplayName("leeway widens the past tolerance only, never the one-minute future limit")
+    void leewayDoesNotWidenTheFutureLimit() {
+        AuthenticationContext ahead90 = AuthenticationContext.fromClaims(claims("auth_time", NOW + 90), claims(), true);
+        assertFalse(ahead90.satisfies(null, 300, CLOCK, 120));
+        AuthenticationContext ahead59 = AuthenticationContext.fromClaims(claims("auth_time", NOW + 59), claims(), true);
+        assertTrue(ahead59.satisfies(null, 300, CLOCK, 120));
+        AuthenticationContext old = AuthenticationContext.fromClaims(claims("auth_time", NOW - 410), claims(), true);
+        assertTrue(old.satisfies(null, 300, CLOCK, 120));
+    }
 }

@@ -670,4 +670,51 @@ public class KindeStepUpFilterTest {
         verify(filterChain).doFilter(passed.capture(), any(ServletResponse.class));
         assertSame(replaced, ((HttpServletRequest) passed.getValue()).getUserPrincipal());
     }
+
+    @Test
+    public void aLoginFilterKeepsAPendingStepUpWhenTheLoginLinkExpired() throws Exception {
+        AuthorizationUrl pending = sent("", "phr", 0, now() - 5);
+        when(session.getAttribute(AUTHORIZATION_URL)).thenReturn(pending);
+        when(request.getParameter("error")).thenReturn("login_link_expired");
+        when(request.getParameter("reauth_state")).thenReturn(java.util.Base64.getUrlEncoder()
+                .encodeToString("prompt=none&foo=bar".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        when(mockSession.stepUp(any())).thenReturn(url("state-456"));
+
+        new KindeLoginFilter().doFilter(request, response, filterChain);
+
+        ArgumentCaptor<StepUpRequest> captor = ArgumentCaptor.forClass(StepUpRequest.class);
+        verify(mockSession).stepUp(captor.capture());
+        assertEquals(Optional.of("phr"), captor.getValue().getAcrValues());
+        assertEquals("0", captor.getValue().getParameters().get("max_age"));
+        verify(mockSession, never()).login();
+        verify(response).sendRedirect("http://test.kinde.com/oauth2/auth?foo=bar");
+    }
+
+    @Test
+    public void aRestartKeepsTheStrongerContextAndTheStricterAge() throws Exception {
+        KindeStepUpFilter mfa30 = new KindeStepUpFilter();
+        mfa30.init(config("mfa", "30"));
+        // The pending request needs phr within 600 seconds and is met; the filter's 30 seconds expired in flight
+        callbackFor(sent("", "phr", 600, now() - 5), tokens("phr", now() - 31));
+        when(mockSession.stepUp(any())).thenReturn(url("state-456"));
+
+        mfa30.doFilter(request, response, filterChain);
+
+        ArgumentCaptor<StepUpRequest> captor = ArgumentCaptor.forClass(StepUpRequest.class);
+        verify(mockSession).stepUp(captor.capture());
+        assertEquals(Optional.of("phr"), captor.getValue().getAcrValues());
+        assertEquals("30", captor.getValue().getParameters().get("max_age"));
+        verifyNoSignInWritten();
+    }
+
+    @Test
+    public void aWeakerCallbackForTheRestartedStepUpIsRejected() throws Exception {
+        KindeStepUpFilter mfa30 = new KindeStepUpFilter();
+        mfa30.init(config("mfa", "30"));
+        // The restarted request asked for phr within 30 seconds; an mfa sign-in comes back
+        callbackFor(sent("", "phr", 30, now() - 5), tokens("mfa", now() - 2));
+
+        assertThrows(ServletException.class, () -> mfa30.doFilter(request, response, filterChain));
+        verifyNoSignInWritten();
+    }
 }

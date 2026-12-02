@@ -107,4 +107,25 @@ public class KindeCallbackSupportTest {
         // Too weak: asking again for the age would not help
         assertEquals(CallbackResult.UNMET, check(null, 1_000L, 300, 1_300L, 1_301L));
     }
+
+    @Test
+    public void maxAgeZeroRejectsASignInFromBeforeTheRequestAfterABackwardClockStep() throws Exception {
+        // Request at 1_000_020, the clock then steps back: callback read at 1_000_010, auth_time 1_000_015
+        assertEquals(CallbackResult.UNMET, KindeCallbackSupport.checkCallback(
+                tokens("mfa", 1_000_015L), "mfa", 0, pending(0, 1_000_020L), true, new TickingClock(1_000_010L)));
+        // The same step with a sign-in after the request still passes
+        assertEquals(CallbackResult.MET, KindeCallbackSupport.checkCallback(
+                tokens("mfa", 1_000_025L), "mfa", 0, pending(0, 1_000_020L), true, new TickingClock(1_000_010L)));
+    }
+
+    @Test
+    public void requirementsCombineToTheStrongerContextAndStricterAge() {
+        assertEquals("phr", KindeCallbackSupport.strongerAcr("phr", "mfa"));
+        assertEquals("phr", KindeCallbackSupport.strongerAcr("mfa", "phr"));
+        assertEquals("mfa", KindeCallbackSupport.strongerAcr("urn:okta:loa:2fa:any", null));
+        assertEquals(null, KindeCallbackSupport.strongerAcr(null, null));
+        assertEquals(Integer.valueOf(30), KindeCallbackSupport.stricterMaxAge(600, 30));
+        assertEquals(Integer.valueOf(0), KindeCallbackSupport.stricterMaxAge(null, 0));
+        assertEquals(null, KindeCallbackSupport.stricterMaxAge(null, null));
+    }
 }

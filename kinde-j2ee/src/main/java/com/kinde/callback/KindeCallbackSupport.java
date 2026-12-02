@@ -147,10 +147,15 @@ public final class KindeCallbackSupport {
         Integer allowedAge = AuthorizationUrl.effectiveMaxAge(maxAge, requestedAt, now.getEpochSecond());
         AcrValue requiredAcr = AcrValue.strongest(acrValues).orElse(null);
         AuthenticationContext context = tokens.getAuthenticationContext(trustAuthTime);
-        if (context.satisfies(requiredAcr, allowedAge, Clock.fixed(now, ZoneOffset.UTC), 0)) {
+        Long authTime = context.getAuthTime().orElse(null);
+        // max_age=0 asks for an authentication after the request. Checked on its own as well: if
+        // this clock stepped back since the request, the allowed age above is 0 and a slightly
+        // "future" auth_time from before the request would otherwise pass.
+        boolean beforeRequest = maxAge != null && maxAge == 0 && requestedAt != null
+                && authTime != null && authTime < requestedAt;
+        if (!beforeRequest && context.satisfies(requiredAcr, allowedAge, Clock.fixed(now, ZoneOffset.UTC), 0)) {
             return CallbackResult.MET;
         }
-        Long authTime = context.getAuthTime().orElse(null);
         boolean expiredInFlight = maxAge != null && maxAge > 0
                 && requestedAt != null && authTime != null
                 && context.satisfies(requiredAcr, null)
@@ -183,26 +188,45 @@ public final class KindeCallbackSupport {
         return null;
     }
 
+    /** The stronger of two {@code acr_values} requirements, as {@code mfa} or {@code phr}, or null for none. */
+    public static String strongerAcr(String first, String second) {
+        AcrValue a = first == null ? null : AcrValue.strongest(first).orElse(null);
+        AcrValue b = second == null ? null : AcrValue.strongest(second).orElse(null);
+        AcrValue stronger = a == null ? b : b == null ? a : (a.satisfies(b) ? a : b);
+        return stronger == null ? null : stronger.value();
+    }
+
+    /** The stricter of two {@code max_age} requirements, or null for none. */
+    public static Integer stricterMaxAge(Integer first, Integer second) {
+        return first == null ? second : second == null ? first : Integer.valueOf(Math.min(first, second));
+    }
+
     /**
      * Starts a new authorization after Kinde reported {@code error=login_link_expired}.
      *
-     * <p>For {@link KindeAuthenticationAction#STEP_UP} the restart is a step-up with the same
-     * requirement, never an ordinary login: a plain sign-in must not stand in for the stronger
-     * authentication that was asked for. A step-up with no known requirement is rejected.
+     * <p>When a step-up is pending, or the caller requires one, the restart is a step-up that
+     * keeps the stronger {@code acr_values} and the stricter {@code max_age} of the two, never an
+     * ordinary login: a plain sign-in must not stand in for the stronger authentication that was
+     * asked for, whichever servlet or filter receives the redirect. A step-up with no known
+     * requirement is rejected.
      *
-     * @param acrValues the required context of the step-up being restarted, or null
-     * @param maxAge the required maximum age of the step-up being restarted, as text, or null
+     * @param pending the authorization request in the session, or null
+     * @param acrValues the context the caller requires, or null
+     * @param maxAge the maximum age the caller requires, or null
      */
     public static AuthorizationUrl restartAfterExpiredLink(KindeClientSession session, KindeAuthenticationAction action,
-                                                           String acrValues, String maxAge) throws ServletException {
-        if (action != KindeAuthenticationAction.STEP_UP) {
+                                                           AuthorizationUrl pending, String acrValues, Integer maxAge)
+            throws ServletException {
+        String acr = strongerAcr(hasRequirement(pending) ? pending.getAcrValues() : null, acrValues);
+        Integer age = stricterMaxAge(hasRequirement(pending) ? pending.getMaxAge() : null, maxAge);
+        if (acr == null && age == null) {
+            if (action == KindeAuthenticationAction.STEP_UP) {
+                throw new ServletException("Cannot restart step-up authentication after an expired login link: "
+                        + "the step-up requirement is not known");
+            }
             return session.login();
         }
-        if ((acrValues == null || acrValues.isBlank()) && (maxAge == null || maxAge.isBlank())) {
-            throw new ServletException("Cannot restart step-up authentication after an expired login link: "
-                    + "the step-up requirement is not known");
-        }
-        return startStepUp(session, acrValues, maxAge);
+        return startStepUp(session, acr, age == null ? null : String.valueOf(age));
     }
 
     /**

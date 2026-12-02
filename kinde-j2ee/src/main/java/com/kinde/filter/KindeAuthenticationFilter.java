@@ -57,13 +57,15 @@ public abstract class KindeAuthenticationFilter implements Filter {
                     String normalized = reauthStateParam.replaceAll("\\s", "");
                     String urlParams = new String(Base64.getUrlDecoder().decode(normalized), StandardCharsets.UTF_8);
                     KindeClientSession kindeClientSession = createKindeClientSession(req);
-                    // A step-up filter restarts with its own requirement, never as an ordinary login
+                    // A pending step-up, or this filter's own requirement, is kept: never an ordinary login
                     AuthorizationUrl authorizationUrl = KindeCallbackSupport.restartAfterExpiredLink(
-                            kindeClientSession, kindeAuthenticationAction, requiredAcrValues,
-                            requiredMaxAge == null ? null : String.valueOf(requiredMaxAge));
+                            kindeClientSession, kindeAuthenticationAction,
+                            KindeCallbackSupport.pendingAuthorization(req), requiredAcrValues, requiredMaxAge);
                     req.getSession().setAttribute(AUTHORIZATION_URL, authorizationUrl);
                     resp.sendRedirect(KindeCallbackSupport.appendReauthParameters(
-                            authorizationUrl.getUrl().toString(), urlParams, kindeAuthenticationAction));
+                            authorizationUrl.getUrl().toString(), urlParams,
+                            KindeCallbackSupport.hasRequirement(authorizationUrl)
+                                    ? KindeAuthenticationAction.STEP_UP : kindeAuthenticationAction));
                     return;
                 } catch (ServletException ex) {
                     throw ex;
@@ -119,12 +121,8 @@ public abstract class KindeAuthenticationFilter implements Filter {
                 throw new ServletException("OAuth token exchange failed", e);
             }
             // Checked before anything is stored: a rejected step-up leaves the existing sign-in in place
-            if (pendingRequirement && !acceptCallback(req, resp, kindeTokens,
-                    authorizationUrl.getAcrValues(), authorizationUrl.getMaxAge(), authorizationUrl, trustAuthTime)) {
-                return;
-            }
-            if (stepUp && !acceptCallback(req, resp, kindeTokens,
-                    requiredAcrValues, requiredMaxAge, authorizationUrl, trustAuthTime)) {
+            if (!acceptCallback(req, resp, kindeTokens, authorizationUrl, pendingRequirement,
+                    stepUp ? requiredAcrValues : null, stepUp ? requiredMaxAge : null, stepUp, trustAuthTime)) {
                 return;
             }
             try {
@@ -185,30 +183,41 @@ public abstract class KindeAuthenticationFilter implements Filter {
     }
 
     /**
-     * Checks a callback's tokens against a requirement.
+     * Checks a callback's tokens against the pending request's requirement and, for a step-up
+     * filter, against the filter's own.
      *
-     * @return true if they meet it; false if the sign-in expired while the callback was on its
-     *         way, in which case the step-up has been restarted and the response is committed
-     * @throws ServletException if the requirement is not met. Asking again would only redirect
-     *         in a loop.
+     * @return true if they meet both; false if the sign-in expired while the callback was on its
+     *         way, in which case the step-up has been restarted with the stronger context and the
+     *         stricter age of the two, and the response is committed
+     * @throws ServletException if a requirement is not met. Asking again would only redirect in
+     *         a loop.
      */
     private static boolean acceptCallback(HttpServletRequest req, HttpServletResponse resp, KindeTokens tokens,
-                                          String acrValues, Integer maxAge, AuthorizationUrl pending,
+                                          AuthorizationUrl pending, boolean pendingRequirement,
+                                          String acrValues, Integer maxAge, boolean ownRequirement,
                                           boolean trustAuthTime) throws IOException, ServletException {
-        KindeCallbackSupport.CallbackResult result =
-                KindeCallbackSupport.checkCallback(tokens, acrValues, maxAge, pending, trustAuthTime);
-        if (result == KindeCallbackSupport.CallbackResult.MET) {
+        KindeCallbackSupport.CallbackResult pendingResult = !pendingRequirement ? KindeCallbackSupport.CallbackResult.MET
+                : KindeCallbackSupport.checkCallback(tokens, pending.getAcrValues(), pending.getMaxAge(), pending, trustAuthTime);
+        KindeCallbackSupport.CallbackResult ownResult = !ownRequirement ? KindeCallbackSupport.CallbackResult.MET
+                : KindeCallbackSupport.checkCallback(tokens, acrValues, maxAge, pending, trustAuthTime);
+        if (pendingResult == KindeCallbackSupport.CallbackResult.MET && ownResult == KindeCallbackSupport.CallbackResult.MET) {
             return true;
         }
         // The answer has arrived: the same callback cannot be replayed
         req.getSession().setAttribute(AUTHORIZATION_URL, pending.consumed());
-        if (result == KindeCallbackSupport.CallbackResult.UNMET) {
+        if (pendingResult == KindeCallbackSupport.CallbackResult.UNMET) {
+            throw KindeCallbackSupport.unmetRequirement(pending.getAcrValues(), pending.getMaxAge());
+        }
+        if (ownResult == KindeCallbackSupport.CallbackResult.UNMET) {
             throw KindeCallbackSupport.unmetRequirement(acrValues, maxAge);
         }
+        // Neither requirement may be weakened by the restart
+        String restartAcr = KindeCallbackSupport.strongerAcr(pendingRequirement ? pending.getAcrValues() : null, acrValues);
+        Integer restartMaxAge = KindeCallbackSupport.stricterMaxAge(pendingRequirement ? pending.getMaxAge() : null, maxAge);
         AuthorizationUrl restarted = KindeCallbackSupport.startStepUp(
                 createKindeClientSession(req, KindeCallbackSupport.pendingParameter(pending, ORG_CODE),
                         KindeCallbackSupport.pendingParameter(pending, LANG)),
-                acrValues, String.valueOf(maxAge));
+                restartAcr, restartMaxAge == null ? null : String.valueOf(restartMaxAge));
         req.getSession().setAttribute(AUTHORIZATION_URL, restarted);
         resp.sendRedirect(restarted.getUrl().toString());
         return false;
