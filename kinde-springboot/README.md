@@ -22,3 +22,22 @@ PKCE authentication is a crucial part of securing OAuth 2.0 flows, and our libra
 | ------------------------ |--------------------------------------------------------|
 | kinde-springboot-core    | [kinde-springboot-core](./kinde-springboot-core)       |
 | kinde-springboot-starter | [kinde-springboot-starter](./kinde-springboot-starter) |
+
+## Kinde AI agent authentication
+
+The Spring Boot integration is part of `kinde-springboot-core`. Enable it with
+`kinde.agent-auth.enabled=true`, configure the Kinde domain, application client
+credentials, and the exact resource URL, then add the exposed `KindeAgentAuthFilter`
+to the security chain protecting that resource. The filter is not registered globally.
+
+`verification` defaults to `introspection`. To use the existing Spring `JwtDecoder`,
+set `verification: jwt`; configure its issuer as the bare Kinde domain, not the scoped
+agent issuer (`/oauth2/agents/{applicationClientId}`). The SDK also checks the token
+audience against the configured resource URL. Local JWT validation cannot detect a
+revoked token before it expires; use introspection when revocation must take effect
+immediately.
+
+The integration serves protected-resource metadata at
+`/.well-known/oauth-protected-resource` and its path-suffixed form. See the [Java SDK
+agent authentication guide](../README.md#kinde-agent-authentication-cimd-dcr-and-mcp)
+for configuration and filter examples.

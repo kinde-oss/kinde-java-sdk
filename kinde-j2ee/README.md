@@ -104,3 +104,75 @@ KINDE_CLIENT_ID=<replace>
 KINDE_CLIENT_SECRET=<replace>
 KINDE_REDIRECT_URI=http://localhost:8080/kinde-j2ee-app/login
 ```
+
+## Kinde AI agent authentication
+
+The `kinde-j2ee` module also supports Kinde agent resource servers and OAuth agent
+clients. The following servlet filter verifies bearer tokens using Kinde introspection.
+Map it before the protected resource servlet, and map the metadata servlet at the
+well-known path. Repeat the filter's four init parameters on the metadata servlet.
+
+```xml
+<filter>
+  <filter-name>KindeAgentAuthFilter</filter-name>
+  <filter-class>com.kinde.filter.KindeAgentAuthFilter</filter-class>
+  <init-param>
+    <param-name>domain</param-name>
+    <param-value>https://&lt;your-kinde-domain&gt;</param-value>
+  </init-param>
+  <init-param>
+    <param-name>applicationClientId</param-name>
+    <param-value>${KINDE_APPLICATION_CLIENT_ID}</param-value>
+  </init-param>
+  <init-param>
+    <param-name>applicationClientSecret</param-name>
+    <param-value>${KINDE_APPLICATION_CLIENT_SECRET}</param-value>
+  </init-param>
+  <init-param>
+    <param-name>resourceUrl</param-name>
+    <param-value>https://api.example.com/mcp</param-value>
+  </init-param>
+</filter>
+<filter-mapping>
+  <filter-name>KindeAgentAuthFilter</filter-name>
+  <url-pattern>/mcp/*</url-pattern>
+</filter-mapping>
+<servlet>
+  <servlet-name>KindeProtectedResourceMetadata</servlet-name>
+  <servlet-class>com.kinde.servlet.KindeProtectedResourceMetadataServlet</servlet-class>
+  <!-- Repeat domain, applicationClientId, applicationClientSecret, and resourceUrl. -->
+</servlet>
+<servlet-mapping>
+  <servlet-name>KindeProtectedResourceMetadata</servlet-name>
+  <url-pattern>/.well-known/oauth-protected-resource/*</url-pattern>
+</servlet-mapping>
+```
+
+The filter exposes the verified `KindeAgentAuthContext` request attribute
+(`KindeAgentAuthFilter.AUTH_CONTEXT_ATTRIBUTE`) with the subject, scopes, permissions,
+roles, and claims. The filter passes `OPTIONS` preflight requests through; configure
+your application's CORS filter ahead of it and expose `WWW-Authenticate`. Do not commit
+client secrets.
+
+With a non-root servlet context, include the public context prefix in `resourceUrl` and
+route the origin-level metadata URL from the challenge to the servlet mapping through
+your ingress. For example, with context `/app` and resource URL
+`https://api.example.com/app/mcp`, forward
+`/.well-known/oauth-protected-resource/app/mcp` to
+`/app/.well-known/oauth-protected-resource/app/mcp`. Keep the public metadata URL
+unchanged in the challenge.
+
+For CIMD, map `com.kinde.servlet.KindeClientMetadataServlet` to the URL path used by
+the client ID and configure its `clientMetadataUrl`, `clientName`, and comma-separated
+`redirectUris` init parameters. For DCR, omit the CIMD URL and use a loopback redirect
+for a locally hosted agent or an HTTPS callback.
+
+For an agent client, construct `KindeAgentClient` from `kinde-core` and register it in
+the servlet context under
+`KindeAgentClientCallbackServlet.CLIENT_CONTEXT_ATTRIBUTE`. Map
+`KindeAgentClientCallbackServlet` to the redirect URI passed to
+`KindeAgentClientOptions`. Use an encrypted, durable `KindeAgentStore` in production;
+the in-memory store is intended for development and tests.
+
+See the [Java SDK agent authentication guide](../README.md#kinde-agent-authentication-cimd-dcr-and-mcp)
+for the core flow and official Java MCP SDK adapter.
