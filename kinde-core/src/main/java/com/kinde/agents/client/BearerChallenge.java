@@ -29,8 +29,11 @@ record BearerChallenge(Map<String, String> parameters) {
             if (value != null) {
                 if (hasUnclosedQuote(combined.toString()) && startsChallenge(value)) {
                     String candidate = combined + "," + value;
+                    if (hasUnclosedQuote(candidate)) {
+                        combined.append(',').append(value);
+                        continue;
+                    }
                     if (closesQuotedValue(value)
-                            && !hasUnclosedQuote(candidate)
                             && parse(candidate) != null) {
                         combined.append(',').append(value);
                         continue;

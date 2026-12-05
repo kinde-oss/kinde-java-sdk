@@ -44,6 +44,16 @@ class BearerChallengeTest {
     }
 
     @Test
+    void preservesWhitespaceAcrossMultipleQuotedContinuationFields() {
+        BearerChallenge challenge = BearerChallenge.parse(List.of(
+                "Bearer realm=\"docs", "internal team", "guide\", error=\"insufficient_scope\", scope=\"write\""));
+
+        assertEquals("docs,internal team,guide", challenge.parameters().get("realm"));
+        assertEquals("insufficient_scope", challenge.error());
+        assertEquals("write", challenge.scope());
+    }
+
+    @Test
     void skipsMalformedFieldBeforeAnotherChallenge() {
         BearerChallenge challenge = BearerChallenge.parse(List.of(
                 "Bearer error=\"insufficient_scope", "Bearer error=\"invalid_token\""));
