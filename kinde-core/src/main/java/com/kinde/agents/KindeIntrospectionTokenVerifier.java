@@ -46,6 +46,8 @@ public final class KindeIntrospectionTokenVerifier implements KindeTokenVerifier
 
         Map<String, Object> claims;
         try {
+            // Kinde introspection is the trust boundary: it validates the signed token before
+            // returning active=true. These claims are decoded without local signature verification.
             claims = new LinkedHashMap<>(SignedJWT.parse(token).getJWTClaimsSet().getClaims());
         } catch (Exception exception) {
             throw invalidToken();

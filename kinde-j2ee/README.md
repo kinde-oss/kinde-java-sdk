@@ -154,6 +154,14 @@ roles, and claims. The filter passes `OPTIONS` preflight requests through; confi
 your application's CORS filter ahead of it and expose `WWW-Authenticate`. Do not commit
 client secrets.
 
+With a non-root servlet context, include the public context prefix in `resourceUrl` and
+route the origin-level metadata URL from the challenge to the servlet mapping through
+your ingress. For example, with context `/app` and resource URL
+`https://api.example.com/app/mcp`, forward
+`/.well-known/oauth-protected-resource/app/mcp` to
+`/app/.well-known/oauth-protected-resource/app/mcp`. Keep the public metadata URL
+unchanged in the challenge.
+
 For CIMD, map `com.kinde.servlet.KindeClientMetadataServlet` to the URL path used by
 the client ID and configure its `clientMetadataUrl`, `clientName`, and comma-separated
 `redirectUris` init parameters. For DCR, omit the CIMD URL and use a loopback redirect

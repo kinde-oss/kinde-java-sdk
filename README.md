@@ -88,9 +88,12 @@ KindeAgentAuthContext context = auth.verifyAuthorizationHeader(
         request.getHeader("Authorization"));
 ```
 
-The default verifier introspects tokens using the scoped agent endpoint and application
-credentials. The SDK also exposes RFC 9728 protected-resource metadata and bearer
-challenges. Protect the MCP resource URL and publish its metadata at
+The default verifier introspects every token using the scoped agent endpoint and
+application credentials. This adds a network round trip to each protected request and
+makes Kinde availability part of the request path. Introspection is not cached so token
+revocation takes effect on the next request. The SDK also exposes RFC 9728
+protected-resource metadata and bearer challenges. Protect the MCP resource URL and
+publish its metadata at
 `/.well-known/oauth-protected-resource` with the resource path appended (for example,
 `/.well-known/oauth-protected-resource/mcp`).
 

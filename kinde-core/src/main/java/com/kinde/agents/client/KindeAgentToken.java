@@ -14,4 +14,11 @@ public record KindeAgentToken(
     public boolean expiresSoon() {
         return Instant.now().getEpochSecond() >= expiresAt - 60;
     }
+
+    @Override
+    public String toString() {
+        return "KindeAgentToken[accessToken=<redacted>, refreshToken=<redacted>, expiresAt=" + expiresAt
+                + ", scope=" + scope + ", clientId=" + clientId + ", clientSecret=<redacted>"
+                + ", tokenEndpointAuthMethod=" + tokenEndpointAuthMethod + "]";
+    }
 }
