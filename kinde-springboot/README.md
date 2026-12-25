@@ -41,3 +41,7 @@ The integration serves protected-resource metadata at
 `/.well-known/oauth-protected-resource` and its path-suffixed form. See the [Java SDK
 agent authentication guide](../README.md#kinde-agent-authentication-cimd-dcr-and-mcp)
 for configuration and filter examples.
+
+When using the agent-client callback controller in a multi-instance deployment, route
+callbacks to the same instance that began authorization. Pending OAuth state and PKCE
+verifiers are instance-local; a shared `KindeAgentStore` does not replace callback affinity.

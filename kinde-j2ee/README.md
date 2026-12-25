@@ -172,7 +172,9 @@ the servlet context under
 `KindeAgentClientCallbackServlet.CLIENT_CONTEXT_ATTRIBUTE`. Map
 `KindeAgentClientCallbackServlet` to the redirect URI passed to
 `KindeAgentClientOptions`. Use an encrypted, durable `KindeAgentStore` in production;
-the in-memory store is intended for development and tests.
+the in-memory store is intended for development and tests. In a multi-instance
+deployment, route each callback to the instance that began authorization because pending
+OAuth state and PKCE verifiers are held in that `KindeAgentClient` instance.
 
 See the [Java SDK agent authentication guide](../README.md#kinde-agent-authentication-cimd-dcr-and-mcp)
 for the core flow and official Java MCP SDK adapter.

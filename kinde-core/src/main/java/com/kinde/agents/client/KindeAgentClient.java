@@ -30,6 +30,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 
+/**
+ * OAuth agent client for one configured resource.
+ *
+ * <p>Pending state and PKCE verifiers are kept in this instance until the callback is consumed. In a
+ * multi-instance deployment, route each authorization callback to the same instance that started it.
+ */
 public final class KindeAgentClient {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -329,7 +335,7 @@ public final class KindeAgentClient {
         validateConfiguredCredentialIssuer(pending.issuer(), pending.token().clientId());
         String endpoint = discoverAuthorizationServer(pending.issuer()).revocationEndpoint();
         if (endpoint == null) {
-            return;
+            throw new IOException("Authorization server metadata does not advertise a revocation endpoint");
         }
         KindeAgentToken token = pending.token();
         boolean hasRefreshToken = token.refreshToken() != null && !token.refreshToken().isBlank();
@@ -417,6 +423,11 @@ public final class KindeAgentClient {
                     throw new KindeAgentAuthorizationRequiredException(
                             "Dynamic client registration was renewed; complete authorization again");
                 }
+                if (!store.deleteTokenIfUnchanged(issuer, options.getResourceUrl(), current)) {
+                    return tokenAfterConcurrentRefresh(issuer);
+                }
+                throw new KindeAgentAuthorizationRequiredException(
+                        "The stored client credentials are no longer valid; begin authorization again");
             }
         }
         JsonNode body = readSuccessfulResponse(response, "Token refresh");
@@ -551,12 +562,26 @@ public final class KindeAgentClient {
         } else {
             candidates.add(host + "/.well-known/openid-configuration");
         }
+        IOException parseFailure = null;
         for (String candidate : candidates) {
             HttpResponse<String> response = get(candidate);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 continue;
             }
-            JsonNode document = OBJECT_MAPPER.readTree(response.body());
+            JsonNode document;
+            try {
+                document = OBJECT_MAPPER.readTree(response.body());
+                if (document == null) {
+                    throw new IOException("Authorization server metadata is empty");
+                }
+            } catch (IOException exception) {
+                if (parseFailure == null) {
+                    parseFailure = exception;
+                } else {
+                    parseFailure.addSuppressed(exception);
+                }
+                continue;
+            }
             if (!issuer.equals(document.path("issuer").asText())) {
                 throw new IOException("Authorization server metadata issuer does not match the discovered issuer");
             }
@@ -572,7 +597,7 @@ public final class KindeAgentClient {
                     document.path("client_id_metadata_document_supported").asBoolean(false),
                     document.path("authorization_response_iss_parameter_supported").asBoolean(false));
         }
-        throw new IOException("Could not retrieve authorization server metadata for " + issuer);
+        throw new IOException("Could not retrieve authorization server metadata for " + issuer, parseFailure);
     }
 
     private ClientIdentity chooseClient(AuthorizationServer authorizationServer)
@@ -744,10 +769,27 @@ public final class KindeAgentClient {
             throw new IOException("Token response did not contain access_token");
         }
         long expiresIn = body.path("expires_in").asLong(0);
+        long expiresAt;
+        if (expiresIn > 0) {
+            expiresAt = Instant.now().getEpochSecond() + expiresIn;
+        } else {
+            try {
+                var expiration = com.nimbusds.jwt.SignedJWT.parse(accessToken)
+                        .getJWTClaimsSet()
+                        .getExpirationTime();
+                if (expiration == null || !expiration.toInstant().isAfter(Instant.now())) {
+                    throw new IOException("Token response is missing a usable expires_in or JWT exp claim");
+                }
+                expiresAt = expiration.toInstant().getEpochSecond();
+            } catch (java.text.ParseException exception) {
+                throw new IOException("Token response is missing expires_in and access_token has no usable exp claim",
+                        exception);
+            }
+        }
         return new KindeAgentToken(
                 accessToken,
                 body.path("refresh_token").asText(null),
-                java.time.Instant.now().getEpochSecond() + expiresIn,
+                expiresAt,
                 body.path("scope").asText(null),
                 client.clientId(),
                 client.clientSecret(),

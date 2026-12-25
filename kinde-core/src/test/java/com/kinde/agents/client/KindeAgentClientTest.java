@@ -163,6 +163,24 @@ class KindeAgentClientTest {
     }
 
     @Test
+    void disconnectKeepsRevocationRetryableWhenMetadataOmitsTheEndpoint() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var http = mockClient(requests, false, request -> request.uri().toString().equals(AS_METADATA)
+                ? response(200, """
+                        {"issuer":"%s","authorization_endpoint":"%s/authorize",
+                         "token_endpoint":"%s/token","registration_endpoint":"%s/register",
+                         "code_challenge_methods_supported":["S256"]}
+                        """.formatted(ISSUER, ISSUER, ISSUER, ISSUER))
+                : null);
+        var client = authorizedClient(http, new InMemoryKindeAgentStore());
+
+        assertThrows(IOException.class, client::disconnect);
+        assertNull(client.getStoredToken());
+        assertThrows(IOException.class, client::disconnect);
+        assertEquals(0, requests.stream().filter(r -> r.uri().getPath().endsWith("/revoke")).count());
+    }
+
+    @Test
     void disconnectAttemptsLaterRevocationsWhenEarlierOneKeepsFailing() throws Exception {
         List<HttpRequest> requests = new ArrayList<>();
         var store = new InMemoryKindeAgentStore();
@@ -272,6 +290,30 @@ class KindeAgentClientTest {
     }
 
     @Test
+    void invalidJsonAtPathSuffixedMetadataContinuesToTheNextCandidate() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        String nextCandidate =
+                "https://tenant.kinde.com/.well-known/openid-configuration/oauth2/agents/app-id";
+        var http = mockClient(requests, false, request -> {
+            if (request.uri().toString().equals(AS_METADATA)) {
+                return response(200, "<html>catch-all</html>");
+            }
+            if (request.uri().toString().equals(nextCandidate)) {
+                return response(200, """
+                        {"issuer":"%s","authorization_endpoint":"%s/authorize",
+                         "token_endpoint":"%s/token","registration_endpoint":"%s/register",
+                         "code_challenge_methods_supported":["S256"]}
+                        """.formatted(ISSUER, ISSUER, ISSUER, ISSUER));
+            }
+            return null;
+        });
+        var client = dcrClient(http, new InMemoryKindeAgentStore());
+
+        assertTrue(client.beginAuthorization().authorizationUrl().contains("/authorize"));
+        assertTrue(requests.stream().anyMatch(r -> r.uri().toString().equals(nextCandidate)));
+    }
+
+    @Test
     void invalidJsonAtHintFallsBackToWellKnownMetadata() throws Exception {
         var requests = new ArrayList<HttpRequest>();
         String hint = "https://api.example.com/hint";
@@ -317,6 +359,21 @@ class KindeAgentClientTest {
         assertTrue(exception.getMessage().contains("complete authorization again"));
         assertEquals(2, requests.stream().filter(http -> http.uri().getPath().endsWith("/register")).count());
         assertNull(client.getStoredToken());
+    }
+
+    @Test
+    void invalidClientWithReplacementRegistrationDiscardsOnlyTheRejectedToken() throws Exception {
+        var store = new InMemoryKindeAgentStore();
+        var client = authorizedClient(mockClient(new ArrayList<>(), false, request ->
+                isRefresh(request) ? response(401, "{\"error\":\"invalid_client\"}") : null), store);
+        var replacement = new KindeAgentRegistration("replacement-client", "replacement-secret",
+                "client_secret_basic", 0);
+        store.saveRegistration(ISSUER, "http://127.0.0.1:53682/callback", replacement);
+
+        assertThrows(KindeAgentAuthorizationRequiredException.class, client::refresh);
+
+        assertNull(client.getStoredToken());
+        assertEquals(replacement, store.getRegistration(ISSUER, "http://127.0.0.1:53682/callback"));
     }
 
     @Test
@@ -406,6 +463,33 @@ class KindeAgentClientTest {
                 ? response(200, "{\"access_token\":\"next\",\"scope\":\"reduced\",\"expires_in\":3600}")
                 : null), new InMemoryKindeAgentStore());
         assertEquals("reduced", client.refresh().scope());
+    }
+
+    @Test
+    void tokenResponseUsesJwtExpirationWhenExpiresInIsMissing() throws Exception {
+        long expiration = java.time.Instant.now().plusSeconds(600).getEpochSecond();
+        var client = authorizedClient(mockClient(new ArrayList<>(), false, request ->
+                request.uri().getPath().endsWith("/token")
+                        ? response(200, "{\"access_token\":\"" + jwtWithExpiration(expiration)
+                                + "\",\"refresh_token\":\"refresh-token\"}")
+                        : null), new InMemoryKindeAgentStore());
+
+        assertEquals(expiration, client.getStoredToken().expiresAt());
+    }
+
+    @Test
+    void tokenResponseWithoutExpiresInOrJwtExpirationFailsClearly() throws Exception {
+        var store = new InMemoryKindeAgentStore();
+        var client = dcrClient(mockClient(new ArrayList<>(), false, request ->
+                request.uri().getPath().endsWith("/token")
+                        ? response(200, "{\"access_token\":\"opaque-token\"}") : null), store);
+        var authorization = client.beginAuthorization();
+
+        IOException exception = assertThrows(
+                IOException.class, () -> client.completeAuthorization("auth-code", authorization.state()));
+
+        assertTrue(exception.getMessage().contains("expires_in"));
+        assertNull(store.getToken(ISSUER, RESOURCE));
     }
 
     @Test
@@ -934,6 +1018,16 @@ class KindeAgentClientTest {
                 .filter(pair -> pair.startsWith(name + "="))
                 .map(pair -> java.net.URLDecoder.decode(pair.substring(name.length() + 1), StandardCharsets.UTF_8))
                 .findFirst().orElseThrow();
+    }
+
+    private static String jwtWithExpiration(long expiration) {
+        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        String header = encoder.encodeToString("{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
+                .getBytes(StandardCharsets.UTF_8));
+        String payload = encoder.encodeToString(("{\"exp\":" + expiration + "}")
+                .getBytes(StandardCharsets.UTF_8));
+        String signature = encoder.encodeToString("signature".getBytes(StandardCharsets.UTF_8));
+        return header + "." + payload + "." + signature;
     }
 
     private static String body(HttpRequest request) throws Exception {

@@ -23,9 +23,17 @@ public final class KindeAgentAuthFilter implements Filter {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private KindeAgentAuth agentAuth;
 
+    public KindeAgentAuthFilter() {}
+
+    KindeAgentAuthFilter(KindeAgentAuth agentAuth) {
+        this.agentAuth = java.util.Objects.requireNonNull(agentAuth, "agentAuth");
+    }
+
     @Override
     public void init(FilterConfig filterConfig) {
-        this.agentAuth = createAgentAuth(filterConfig);
+        if (agentAuth == null) {
+            this.agentAuth = createAgentAuth(filterConfig);
+        }
     }
 
     @Override

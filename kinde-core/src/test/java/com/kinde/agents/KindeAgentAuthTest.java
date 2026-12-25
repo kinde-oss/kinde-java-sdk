@@ -55,6 +55,7 @@ class KindeAgentAuthTest {
     @Test
     void introspectionUsesApplicationCredentialsAndChecksAudience() throws Exception {
         HttpClient client = mock(HttpClient.class);
+        when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
         long expiry = Instant.now().plusSeconds(600).getEpochSecond();
         HttpResponse<String> response = response(200, """
                 {"active":true,"sub":"kp_user","scope":"offline profile","client_id":"agent",
@@ -91,6 +92,7 @@ class KindeAgentAuthTest {
     @Test
     void introspectionRejectsWrongAudience() throws Exception {
         HttpClient client = mock(HttpClient.class);
+        when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
         HttpResponse<String> response = response(200, "{\"active\":true,\"aud\":\"https://other.example.com\"}");
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(
@@ -105,6 +107,7 @@ class KindeAgentAuthTest {
     @Test
     void failedIntrospectionIsUnavailableNotAnInvalidToken() throws Exception {
         HttpClient client = mock(HttpClient.class);
+        when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
         HttpResponse<String> response = response(503, "{}");
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(
@@ -120,6 +123,7 @@ class KindeAgentAuthTest {
     @Test
     void kindeTokenInactiveResponseIsAnInvalidTokenButBadCredentialsAreUnavailable() throws Exception {
         HttpClient client = mock(HttpClient.class);
+        when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
         HttpResponse<String> inactive = response(401, "{\"error\":\"token_inactive\"}");
         HttpResponse<String> unauthorized = response(401, "{\"error\":\"request_unauthorized\"}");
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
@@ -131,6 +135,15 @@ class KindeAgentAuthTest {
                 assertThrows(KindeAgentAuthException.class, () -> verifier.verify(token)).getFailure());
         assertEquals(KindeAgentAuthException.Failure.AUTHORIZATION_SERVER_UNAVAILABLE,
                 assertThrows(KindeAgentAuthException.class, () -> verifier.verify(token)).getFailure());
+    }
+
+    @Test
+    void introspectionRejectsClientsThatFollowRedirects() {
+        HttpClient client = mock(HttpClient.class);
+        when(client.followRedirects()).thenReturn(HttpClient.Redirect.NORMAL);
+        KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(options().build(), client);
+
+        assertThrows(IllegalStateException.class, () -> verifier.verify(jwtPayload("{\"sub\":\"kp_user\"}")));
     }
 
     @Test

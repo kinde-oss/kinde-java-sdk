@@ -72,6 +72,9 @@ public final class KindeIntrospectionTokenVerifier implements KindeTokenVerifier
     }
 
     private JsonNode introspect(String token) throws KindeAgentAuthException {
+        if (httpClient.followRedirects() != HttpClient.Redirect.NEVER) {
+            throw new IllegalStateException("HttpClient automatic redirects must be disabled for token introspection");
+        }
         String credentials = URLEncoder.encode(options.getApplicationClientId(), StandardCharsets.UTF_8)
                 + ":" + URLEncoder.encode(options.getApplicationClientSecret(), StandardCharsets.UTF_8);
         String basic = Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));

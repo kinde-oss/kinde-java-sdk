@@ -180,10 +180,16 @@ with encrypted, durable storage for production; the in-memory store is intended 
 development and tests. Implement `withRefreshLock` per issuer and resource; stores shared
 across processes or instances must use a distributed lock.
 
+Pending OAuth state and PKCE verifiers are held by the `KindeAgentClient` instance, not in
+`KindeAgentStore`. In a multi-instance deployment, ensure the callback is routed to the
+same instance that started authorization (for example, with instance-affine session
+routing). A shared durable store alone does not provide this callback affinity.
+
 Call the resource through the client so the bearer token is attached, refreshed when it
 is about to expire, and refreshed once more if the resource answers `401`. Tokens are
 only sent to `resourceUrl` (or paths below it):
-The supplied `HttpClient` must have automatic redirects disabled for `fetch` and OAuth form requests.
+The supplied `HttpClient` must have automatic redirects disabled for introspection,
+`fetch`, and OAuth form requests.
 
 ```java
 try {
