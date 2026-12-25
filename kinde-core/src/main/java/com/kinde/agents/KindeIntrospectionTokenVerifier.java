@@ -8,6 +8,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -17,6 +18,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -87,7 +94,7 @@ public final class KindeIntrospectionTokenVerifier implements KindeTokenVerifier
                 .POST(HttpRequest.BodyPublishers.ofString(form))
                 .build();
         try {
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendWithDeadline(request);
             if (response.statusCode() != 200) {
                 // Kinde answers 401 both for an inactive token and for bad application credentials;
                 // only the error code distinguishes a rejected token from a misconfigured server.
@@ -105,6 +112,38 @@ public final class KindeIntrospectionTokenVerifier implements KindeTokenVerifier
             throw unavailable(exception);
         } catch (IOException exception) {
             throw unavailable(exception);
+        }
+    }
+
+    private HttpResponse<String> sendWithDeadline(HttpRequest request) throws IOException, InterruptedException {
+        CompletableFuture<HttpResponse<String>> exchange =
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return exchange.get(options.getRequestTimeout().toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException exception) {
+            exchange.cancel(true);
+            throw new HttpTimeoutException("Kinde token introspection response timed out");
+        } catch (InterruptedException exception) {
+            exchange.cancel(true);
+            throw exception;
+        } catch (CancellationException exception) {
+            throw new IOException("Kinde token introspection response was cancelled", exception);
+        } catch (ExecutionException exception) {
+            Throwable cause = exception.getCause();
+            while (cause instanceof CompletionException && cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            if (cause instanceof IOException ioException) {
+                throw ioException;
+            }
+            if (cause instanceof InterruptedException interruptedException) {
+                Thread.currentThread().interrupt();
+                throw interruptedException;
+            }
+            if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new IOException("Kinde token introspection request failed", cause);
         }
     }
 

@@ -8,6 +8,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -27,8 +28,13 @@ import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * OAuth agent client for one configured resource.
@@ -80,7 +86,7 @@ public final class KindeAgentClient {
         }
         KindeProtectedResource resource = discoverProtectedResource();
         AuthorizationServer authorizationServer = discoverAuthorizationServer(resource.issuer());
-        ClientIdentity identity = chooseClient(authorizationServer);
+        ClientIdentity identity = chooseClient(authorizationServer, generation);
 
         byte[] verifierBytes = randomBytes(32);
         String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes);
@@ -479,7 +485,7 @@ public final class KindeAgentClient {
         if (resourceMetadataUrl == null) {
             try {
                 var request = HttpRequest.newBuilder(resource).timeout(options.getRequestTimeout()).build();
-                var probe = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+                var probe = httpClient.send(request, info -> cancelBody());
                 if (probe.statusCode() == 401) {
                     rememberChallenge(BearerChallenge.parse(wwwAuthenticate(probe)));
                 }
@@ -612,7 +618,7 @@ public final class KindeAgentClient {
         throw new IOException("Could not retrieve authorization server metadata for " + issuer, parseFailure);
     }
 
-    private ClientIdentity chooseClient(AuthorizationServer authorizationServer)
+    private ClientIdentity chooseClient(AuthorizationServer authorizationServer, long generation)
             throws IOException, InterruptedException {
         if (options.getClientMetadataUrl() != null
                 && authorizationServer.clientIdMetadataDocumentSupported()) {
@@ -634,7 +640,12 @@ public final class KindeAgentClient {
                 authorizationServer.issuer(), options.getRedirectUri());
         if (registration == null || registration.expiresSoon()) {
             registration = register(authorizationServer);
-            store.saveRegistration(authorizationServer.issuer(), options.getRedirectUri(), registration);
+            synchronized (this) {
+                if (generation != pendingAuthorizationGeneration) {
+                    throw new IllegalStateException("Pending authorization was invalidated by disconnect");
+                }
+                store.saveRegistration(authorizationServer.issuer(), options.getRedirectUri(), registration);
+            }
         }
         return new ClientIdentity(
                 registration.clientId(), registration.clientSecret(), registration.tokenEndpointAuthMethod());
@@ -662,7 +673,7 @@ public final class KindeAgentClient {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(OBJECT_MAPPER.writeValueAsString(metadata)))
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = sendWithDeadline(request);
         if (response.statusCode() == 404) {
             if (previous != null && previous.expiresSoon()) {
                 store.deleteRegistrationIfUnchanged(authorizationServer.issuer(), options.getRedirectUri(), previous);
@@ -697,7 +708,7 @@ public final class KindeAgentClient {
         if (authorization != null) {
             request.header("Authorization", authorization);
         }
-        return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        return sendWithDeadline(request.build());
     }
 
     private void requireNoRedirects() {
@@ -743,9 +754,40 @@ public final class KindeAgentClient {
     }
 
     private HttpResponse<String> get(String url) throws IOException, InterruptedException {
-        return httpClient.send(
-                HttpRequest.newBuilder().uri(URI.create(url)).timeout(options.getRequestTimeout()).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
+        return sendWithDeadline(
+                HttpRequest.newBuilder().uri(URI.create(url)).timeout(options.getRequestTimeout()).GET().build());
+    }
+
+    private HttpResponse<String> sendWithDeadline(HttpRequest request) throws IOException, InterruptedException {
+        CompletableFuture<HttpResponse<String>> exchange =
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return exchange.get(options.getRequestTimeout().toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException exception) {
+            exchange.cancel(true);
+            throw new HttpTimeoutException("Kinde agent authorization server response timed out");
+        } catch (InterruptedException exception) {
+            exchange.cancel(true);
+            throw exception;
+        } catch (CancellationException exception) {
+            throw new IOException("Kinde agent authorization server response was cancelled", exception);
+        } catch (ExecutionException exception) {
+            Throwable cause = exception.getCause();
+            while (cause instanceof CompletionException && cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            if (cause instanceof IOException ioException) {
+                throw ioException;
+            }
+            if (cause instanceof InterruptedException interruptedException) {
+                Thread.currentThread().interrupt();
+                throw interruptedException;
+            }
+            if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new IOException("Kinde agent authorization server request failed", cause);
+        }
     }
 
     private static JsonNode readSuccessfulResponse(HttpResponse<String> response, String operation)

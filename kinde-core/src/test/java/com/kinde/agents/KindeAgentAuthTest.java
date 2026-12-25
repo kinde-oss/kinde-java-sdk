@@ -10,12 +10,17 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -61,7 +66,8 @@ class KindeAgentAuthTest {
                 {"active":true,"sub":"kp_user","scope":"offline profile","client_id":"agent",
                  "aud":["https://other.example.com","https://api.example.com/mcp"]}
                 """);
-        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(response));
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(
                 options().build(), client);
 
@@ -71,7 +77,7 @@ class KindeAgentAuthTest {
                 """.formatted(expiry)));
 
         var request = ArgumentCaptor.forClass(HttpRequest.class);
-        verify(client).send(request.capture(), any(HttpResponse.BodyHandler.class));
+        verify(client).sendAsync(request.capture(), any(HttpResponse.BodyHandler.class));
         assertEquals(options().build().getIntrospectionUrl(), request.getValue().uri().toString());
         assertEquals("POST", request.getValue().method());
         assertEquals("Basic " + Base64.getEncoder().encodeToString(
@@ -94,7 +100,8 @@ class KindeAgentAuthTest {
         HttpClient client = mock(HttpClient.class);
         when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
         HttpResponse<String> response = response(200, "{\"active\":true,\"aud\":\"https://other.example.com\"}");
-        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(response));
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(
                 options().build(), client);
 
@@ -109,7 +116,8 @@ class KindeAgentAuthTest {
         HttpClient client = mock(HttpClient.class);
         when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
         HttpResponse<String> response = response(503, "{}");
-        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(response));
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(
                 options().build(), client);
 
@@ -126,8 +134,9 @@ class KindeAgentAuthTest {
         when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
         HttpResponse<String> inactive = response(401, "{\"error\":\"token_inactive\"}");
         HttpResponse<String> unauthorized = response(401, "{\"error\":\"request_unauthorized\"}");
-        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-                .thenReturn(inactive, unauthorized);
+        when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(inactive))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(unauthorized));
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(options().build(), client);
         String token = jwtPayload("{\"sub\":\"kp_user\"}");
 
@@ -144,6 +153,37 @@ class KindeAgentAuthTest {
         KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(options().build(), client);
 
         assertThrows(IllegalStateException.class, () -> verifier.verify(jwtPayload("{\"sub\":\"kp_user\"}")));
+    }
+
+    @Test
+    void introspectionTimesOutAndCancelsAnIncompleteResponseBody() {
+        HttpClient client = mock(HttpClient.class);
+        when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
+        var exchange = new CompletableFuture<HttpResponse<String>>();
+        when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenAnswer(invocation -> {
+                    HttpResponse.BodyHandler<Object> handler = invocation.getArgument(1);
+                    HttpResponse.ResponseInfo info = mock(HttpResponse.ResponseInfo.class);
+                    when(info.statusCode()).thenReturn(200);
+                    when(info.headers()).thenReturn(HttpHeaders.of(Map.of(), (name, value) -> true));
+                    HttpResponse.BodySubscriber<Object> subscriber = handler.apply(info);
+                    subscriber.onSubscribe(new Flow.Subscription() {
+                        @Override
+                        public void request(long count) {}
+
+                        @Override
+                        public void cancel() {}
+                    });
+                    return exchange;
+                });
+        KindeIntrospectionTokenVerifier verifier = new KindeIntrospectionTokenVerifier(
+                options().requestTimeout(Duration.ofMillis(50)).build(), client);
+
+        KindeAgentAuthException exception = assertThrows(
+                KindeAgentAuthException.class, () -> verifier.verify(jwtPayload("{\"sub\":\"kp_user\"}")));
+
+        assertEquals(KindeAgentAuthException.Failure.AUTHORIZATION_SERVER_UNAVAILABLE, exception.getFailure());
+        assertTrue(exchange.isCancelled());
     }
 
     @Test

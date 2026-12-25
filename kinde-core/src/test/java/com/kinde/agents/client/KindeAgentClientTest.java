@@ -21,8 +21,12 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Flow;
 import org.junit.jupiter.api.Test;
 
@@ -160,6 +164,130 @@ class KindeAgentClientTest {
                 () -> client.completeAuthorization("late-code", authorization.state()));
         assertNull(store.getToken(ISSUER, RESOURCE));
         assertFalse(requests.stream().anyMatch(request -> request.uri().getPath().endsWith("/token")));
+    }
+
+    @Test
+    void disconnectPreventsAnInFlightDcrRegistrationFromBeingPersisted() throws Exception {
+        var requests = java.util.Collections.synchronizedList(new ArrayList<HttpRequest>());
+        var registerStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseRegistration = new java.util.concurrent.CountDownLatch(1);
+        var store = new InMemoryKindeAgentStore();
+        var http = mockClient(requests, false, request -> {
+            if (request.uri().getPath().endsWith("/register")) {
+                registerStarted.countDown();
+                if (!releaseRegistration.await(5, TimeUnit.SECONDS)) {
+                    throw new IOException("registration test timed out");
+                }
+            }
+            return null;
+        });
+        var client = dcrClient(http, store);
+        client.getStoredToken();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var authorization = executor.submit(() -> client.beginAuthorization());
+            assertTrue(registerStarted.await(5, TimeUnit.SECONDS));
+
+            client.disconnect(true);
+            assertNull(store.getRegistration(ISSUER, "http://127.0.0.1:53682/callback"));
+
+            releaseRegistration.countDown();
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> authorization.get(5, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof IllegalStateException);
+            assertNull(store.getRegistration(ISSUER, "http://127.0.0.1:53682/callback"));
+        } finally {
+            releaseRegistration.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void discoveryCancelsTheResourceProbeBodyBeforeFetchingMetadata() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        when(http.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
+        var probeCancelled = new AtomicBoolean();
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> {
+            HttpResponse.BodyHandler<Object> handler = invocation.getArgument(1);
+            HttpResponse.ResponseInfo info = mock(HttpResponse.ResponseInfo.class);
+            when(info.statusCode()).thenReturn(404);
+            when(info.headers()).thenReturn(HttpHeaders.of(Map.of(), (name, value) -> true));
+            HttpResponse.BodySubscriber<Object> subscriber = handler.apply(info);
+            subscriber.onSubscribe(new Flow.Subscription() {
+                @Override
+                public void request(long count) {}
+
+                @Override
+                public void cancel() {
+                    probeCancelled.set(true);
+                }
+            });
+            return response(404, "");
+        });
+        when(http.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> {
+            HttpRequest request = invocation.getArgument(0);
+            String body = request.uri().toString().equals(AS_METADATA)
+                    ? """
+                            {"issuer":"%s","authorization_endpoint":"%s/authorize",
+                             "token_endpoint":"%s/token","registration_endpoint":"%s/register",
+                             "code_challenge_methods_supported":["S256"],
+                             "client_id_metadata_document_supported":true}
+                            """.formatted(ISSUER, ISSUER, ISSUER, ISSUER)
+                    : """
+                            {"resource":"%s","authorization_servers":["%s"]}
+                            """.formatted(RESOURCE, ISSUER);
+            return CompletableFuture.completedFuture(response(200, body));
+        });
+        var client = new KindeAgentClient(
+                KindeAgentClientOptions.builder()
+                        .resourceUrl(RESOURCE)
+                        .clientMetadataUrl("https://agent.example.com/oauth/client.json")
+                        .redirectUri("https://agent.example.com/oauth/callback")
+                        .build(),
+                http,
+                new InMemoryKindeAgentStore());
+
+        client.beginAuthorization();
+
+        assertTrue(probeCancelled.get());
+    }
+
+    @Test
+    void authorizationServerDiscoveryCancelsAnIncompleteResponseBodyAtTheDeadline() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        when(http.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenAnswer(invocation -> response(404, ""));
+        var exchanges = new ArrayList<CompletableFuture<HttpResponse<String>>>();
+        when(http.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> {
+            var exchange = new CompletableFuture<HttpResponse<String>>();
+            exchanges.add(exchange);
+            HttpResponse.BodyHandler<Object> handler = invocation.getArgument(1);
+            HttpResponse.ResponseInfo info = mock(HttpResponse.ResponseInfo.class);
+            when(info.statusCode()).thenReturn(200);
+            when(info.headers()).thenReturn(HttpHeaders.of(Map.of(), (name, value) -> true));
+            HttpResponse.BodySubscriber<Object> subscriber = handler.apply(info);
+            subscriber.onSubscribe(new Flow.Subscription() {
+                @Override
+                public void request(long count) {}
+
+                @Override
+                public void cancel() {}
+            });
+            return exchange;
+        });
+        var client = new KindeAgentClient(
+                KindeAgentClientOptions.builder()
+                        .resourceUrl(RESOURCE)
+                        .redirectUri("http://127.0.0.1:53682/callback")
+                        .requestTimeout(java.time.Duration.ofMillis(50))
+                        .build(),
+                http,
+                new InMemoryKindeAgentStore());
+
+        assertThrows(IOException.class, client::beginAuthorization);
+        assertFalse(exchanges.isEmpty());
+        assertTrue(exchanges.stream().allMatch(CompletableFuture::isCancelled));
     }
 
     @Test
@@ -589,12 +717,15 @@ class KindeAgentClientTest {
         List<HttpRequest> requests = new ArrayList<>();
         HttpClient httpClient = mock(HttpClient.class);
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> {
+            return response(404, "");
+        });
+        when(httpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> {
             HttpRequest request = invocation.getArgument(0);
             requests.add(request);
-            return response(200, """
+            return CompletableFuture.completedFuture(response(200, """
                     {"resource":"https://api.example.com/mcp",
                      "authorization_servers":["http://attacker.example"]}
-                    """);
+                    """));
         });
         KindeAgentClient client = new KindeAgentClient(
                 KindeAgentClientOptions.builder()
@@ -977,6 +1108,18 @@ class KindeAgentClientTest {
                 return response(200, "{}");
             }
             return response(404, "{}");
+        });
+        when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> {
+            HttpRequest request = invocation.getArgument(0);
+            HttpResponse.BodyHandler<Object> handler = invocation.getArgument(1);
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    return client.send(request, handler);
+                } catch (IOException | InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new CompletionException(exception);
+                }
+            });
         });
         return client;
     }
