@@ -46,6 +46,7 @@ public final class KindeAgentClient {
     private final HttpClient httpClient;
     private final KindeAgentStore store;
     private final ConcurrentMap<String, PendingAuthorization> pendingAuthorizations = new ConcurrentHashMap<>();
+    private long pendingAuthorizationGeneration;
     private final ConcurrentMap<String, CachedAuthorizationServer> authorizationServers = new ConcurrentHashMap<>();
     private final List<PendingRevocation> pendingRevocations = new ArrayList<>();
     private String issuer;
@@ -71,8 +72,12 @@ public final class KindeAgentClient {
     public KindeAgentAuthorizationRequest beginAuthorization(Collection<String> additionalScopes)
             throws IOException, InterruptedException {
         Instant now = Instant.now();
-        pendingAuthorizations.entrySet().removeIf(entry ->
-                entry.getValue().createdAt().plus(PENDING_AUTHORIZATION_TTL).isBefore(now));
+        long generation;
+        synchronized (this) {
+            pendingAuthorizations.entrySet().removeIf(entry ->
+                    entry.getValue().createdAt().plus(PENDING_AUTHORIZATION_TTL).isBefore(now));
+            generation = pendingAuthorizationGeneration;
+        }
         KindeProtectedResource resource = discoverProtectedResource();
         AuthorizationServer authorizationServer = discoverAuthorizationServer(resource.issuer());
         ClientIdentity identity = chooseClient(authorizationServer);
@@ -94,8 +99,13 @@ public final class KindeAgentClient {
         parameters.put("code_challenge", challenge);
         parameters.put("code_challenge_method", "S256");
         parameters.put("resource", options.getResourceUrl());
-        pendingAuthorizations.put(state, new PendingAuthorization(
-                state, verifier, identity, authorizationServer, options.getRedirectUri(), now));
+        synchronized (this) {
+            if (generation != pendingAuthorizationGeneration) {
+                throw new IllegalStateException("Pending authorization was invalidated by disconnect");
+            }
+            pendingAuthorizations.put(state, new PendingAuthorization(
+                    state, verifier, identity, authorizationServer, options.getRedirectUri(), now));
+        }
         String separator = authorizationServer.authorizationEndpoint().contains("?") ? "&" : "?";
         return new KindeAgentAuthorizationRequest(
                 authorizationServer.authorizationEndpoint() + separator + encode(parameters), state);
@@ -297,6 +307,8 @@ public final class KindeAgentClient {
      */
     public synchronized void disconnect(boolean forget) throws IOException, InterruptedException {
         requireNoRedirects();
+        pendingAuthorizationGeneration++;
+        pendingAuthorizations.clear();
         String issuer = tokenIssuer();
         String resourceUrl = options.getResourceUrl();
         store.withRefreshLock(issuer, resourceUrl, () -> {

@@ -148,6 +148,21 @@ class KindeAgentClientTest {
     }
 
     @Test
+    void disconnectInvalidatesPendingAuthorizationAndPreventsLateCallback() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var store = new InMemoryKindeAgentStore();
+        var client = dcrClient(mockClient(requests, false), store);
+        var authorization = client.beginAuthorization();
+
+        client.disconnect(true);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> client.completeAuthorization("late-code", authorization.state()));
+        assertNull(store.getToken(ISSUER, RESOURCE));
+        assertFalse(requests.stream().anyMatch(request -> request.uri().getPath().endsWith("/token")));
+    }
+
+    @Test
     void disconnectKeepsAFailedRevocationRetryableWithoutRestoringTheGrant() throws Exception {
         List<HttpRequest> requests = new ArrayList<>();
         var client = authorizedClient(mockClient(requests, false, request ->

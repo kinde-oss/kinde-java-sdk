@@ -54,6 +54,15 @@ class BearerChallengeTest {
     }
 
     @Test
+    void preservesQuotedContinuationEndingWithEquals() {
+        BearerChallenge challenge = BearerChallenge.parse(List.of(
+                "Bearer realm=\"a", "internal team=\", error=\"insufficient_scope\"", "scope=\"write\""));
+
+        assertEquals("insufficient_scope", challenge.error());
+        assertEquals("write", challenge.scope());
+    }
+
+    @Test
     void skipsMalformedFieldBeforeAnotherChallenge() {
         BearerChallenge challenge = BearerChallenge.parse(List.of(
                 "Bearer error=\"insufficient_scope", "Bearer error=\"invalid_token\""));

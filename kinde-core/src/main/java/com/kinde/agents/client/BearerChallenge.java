@@ -33,8 +33,7 @@ record BearerChallenge(Map<String, String> parameters) {
                         combined.append(',').append(value);
                         continue;
                     }
-                    if (closesQuotedValue(value)
-                            && parse(candidate) != null) {
+                    if (parse(candidate) != null) {
                         combined.append(',').append(value);
                         continue;
                     }
@@ -87,24 +86,6 @@ record BearerChallenge(Map<String, String> parameters) {
         }
         int next = skip(value, end, " \t");
         return end > start && next > end && next < value.length() && value.charAt(next) != '=';
-    }
-
-    private static boolean closesQuotedValue(String value) {
-        boolean escaped = false;
-        int previousNonWhitespace = -1;
-        for (int i = 0; i < value.length(); i++) {
-            char character = value.charAt(i);
-            if (escaped) {
-                escaped = false;
-            } else if (character == '\\') {
-                escaped = true;
-            } else if (character == '"') {
-                return previousNonWhitespace < 0 || value.charAt(previousNonWhitespace) != '=';
-            } else if (character != ' ' && character != '\t') {
-                previousNonWhitespace = i;
-            }
-        }
-        return false;
     }
 
     private static boolean hasUnclosedQuote(String value) {
