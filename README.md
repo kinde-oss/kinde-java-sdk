@@ -178,12 +178,20 @@ KindeAgentToken token = client.completeAuthorization(code, state, issuer);
 `KindeClientMetadataDocument.build(...)` creates the CIMD JSON. Implement `KindeAgentStore`
 with encrypted, durable storage for production; the in-memory store is intended only for
 development and tests. Implement `withRefreshLock` per issuer and resource; stores shared
-across processes or instances must use a distributed lock.
+across processes or instances must use a distributed lock. Disconnect generations must
+also be shared and persistent for each issuer and resource, including when no token exists.
+Custom stores must implement `getDisconnectGeneration` and `advanceDisconnectGeneration`.
 
 Pending OAuth state and PKCE verifiers are held by the `KindeAgentClient` instance, not in
 `KindeAgentStore`. In a multi-instance deployment, ensure the callback is routed to the
 same instance that started authorization (for example, with instance-affine session
-routing). A shared durable store alone does not provide this callback affinity.
+routing). A shared durable store alone does not provide this callback affinity. A disconnect
+invalidates pending callbacks for the same issuer and resource across instances.
+
+Discovery can follow a resource's metadata hint and advertised authorization server to
+other HTTPS origins before validating their metadata. When connecting to third-party
+resources, independently restrict outbound network access to trusted destinations,
+including private services; `trustedIssuer` protects configured secrets, not discovery egress.
 
 Call the resource through the client so the bearer token is attached, refreshed when it
 is about to expire, and refreshed once more if the resource answers `401`. Tokens are
@@ -203,7 +211,8 @@ try {
 ```
 
 `client.disconnect()` removes the stored token and revokes the refresh token; if
-revocation fails, retry `disconnect()` on the same client instance.
+revocation fails, call `client.retryPendingRevocations()` on the same client instance.
+This retry does not remove a connection established after the failed disconnect.
 `client.disconnect(true)` also forgets a dynamically registered client.
 
 Spring Boot can serve the CIMD document when `kinde.agent-auth.client-metadata-url` is

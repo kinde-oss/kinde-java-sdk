@@ -85,6 +85,7 @@ public final class KindeAgentClient {
             generation = pendingAuthorizationGeneration;
         }
         KindeProtectedResource resource = discoverProtectedResource();
+        long disconnectGeneration = store.getDisconnectGeneration(resource.issuer(), options.getResourceUrl());
         AuthorizationServer authorizationServer = discoverAuthorizationServer(resource.issuer());
         ClientIdentity identity = chooseClient(authorizationServer, generation);
 
@@ -110,7 +111,8 @@ public final class KindeAgentClient {
                 throw new IllegalStateException("Pending authorization was invalidated by disconnect");
             }
             pendingAuthorizations.put(state, new PendingAuthorization(
-                    state, verifier, identity, authorizationServer, options.getRedirectUri(), now));
+                    state, verifier, identity, authorizationServer, options.getRedirectUri(), now,
+                    disconnectGeneration));
         }
         String separator = authorizationServer.authorizationEndpoint().contains("?") ? "&" : "?";
         return new KindeAgentAuthorizationRequest(
@@ -140,6 +142,17 @@ public final class KindeAgentClient {
             throw new IllegalArgumentException("Authorization code is required");
         }
 
+        return store.withRefreshLock(pending.authorizationServer().issuer(), options.getResourceUrl(), () -> {
+            if (pending.disconnectGeneration() != store.getDisconnectGeneration(
+                    pending.authorizationServer().issuer(), options.getResourceUrl())) {
+                throw new IllegalStateException("Pending authorization was invalidated by disconnect");
+            }
+            return exchangeAuthorization(code, pending);
+        });
+    }
+
+    private KindeAgentToken exchangeAuthorization(String code, PendingAuthorization pending)
+            throws IOException, InterruptedException {
         Map<String, String> parameters = new LinkedHashMap<>();
         parameters.put("grant_type", "authorization_code");
         parameters.put("code", code);
@@ -308,7 +321,8 @@ public final class KindeAgentClient {
     }
 
     /**
-     * Clears the active token and revokes it; call again on this client to retry a failed revocation.
+     * Clears the active token and revokes it. Use {@link #retryPendingRevocations()} to retry failures
+     * without disconnecting a later grant.
      * {@code forget} also clears the dynamic client registration.
      */
     public synchronized void disconnect(boolean forget) throws IOException, InterruptedException {
@@ -318,6 +332,7 @@ public final class KindeAgentClient {
         String issuer = tokenIssuer();
         String resourceUrl = options.getResourceUrl();
         store.withRefreshLock(issuer, resourceUrl, () -> {
+            store.advanceDisconnectGeneration(issuer, resourceUrl);
             KindeAgentToken token = store.getToken(issuer, resourceUrl);
             if (token != null) {
                 if (!store.deleteTokenIfUnchanged(issuer, resourceUrl, token)) {
@@ -330,6 +345,12 @@ public final class KindeAgentClient {
         if (forget) {
             store.deleteRegistration(issuer, options.getRedirectUri());
         }
+        retryPendingRevocations();
+    }
+
+    /** Retries revocations retained by this instance without changing the current connection. */
+    public synchronized void retryPendingRevocations() throws IOException, InterruptedException {
+        requireNoRedirects();
         var revocations = pendingRevocations.iterator();
         IOException failure = null;
         while (revocations.hasNext()) {
@@ -983,6 +1004,7 @@ public final class KindeAgentClient {
             ClientIdentity client,
             AuthorizationServer authorizationServer,
             String redirectUri,
-            Instant createdAt) {
+            Instant createdAt,
+            long disconnectGeneration) {
     }
 }

@@ -8,11 +8,22 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class InMemoryKindeAgentStore implements KindeAgentStore {
     private final ConcurrentMap<String, KindeAgentRegistration> registrations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, KindeAgentToken> tokens = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> disconnectGenerations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, LockEntry> refreshLocks = new ConcurrentHashMap<>();
 
     private static final class LockEntry {
         private final ReentrantLock lock = new ReentrantLock();
         private int users;
+    }
+
+    @Override
+    public long getDisconnectGeneration(String issuer, String resourceUrl) {
+        return disconnectGenerations.getOrDefault(issuer + "\n" + resourceUrl, 0L);
+    }
+
+    @Override
+    public void advanceDisconnectGeneration(String issuer, String resourceUrl) {
+        disconnectGenerations.merge(issuer + "\n" + resourceUrl, 1L, Math::addExact);
     }
 
     @Override

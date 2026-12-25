@@ -167,6 +167,72 @@ class KindeAgentClientTest {
     }
 
     @Test
+    void disconnectInvalidatesAnotherInstancesPendingCallback() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var store = new InMemoryKindeAgentStore();
+        var http = mockClient(requests, false);
+        var owner = dcrClient(http, store);
+        var other = dcrClient(http, store);
+        var authorization = owner.beginAuthorization();
+
+        other.disconnect();
+
+        assertThrows(IllegalStateException.class,
+                () -> owner.completeAuthorization("late-code", authorization.state()));
+        assertNull(store.getToken(ISSUER, RESOURCE));
+        assertFalse(requests.stream().anyMatch(request -> request.uri().getPath().endsWith("/token")));
+        var fresh = owner.beginAuthorization();
+        owner.completeAuthorization("fresh-code", fresh.state());
+        assertEquals("access-token", store.getToken(ISSUER, RESOURCE).accessToken());
+    }
+
+    @Test
+    void disconnectWaitsForAnotherInstancesInFlightCallback() throws Exception {
+        var requests = java.util.Collections.synchronizedList(new ArrayList<HttpRequest>());
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var disconnectStarted = new java.util.concurrent.CountDownLatch(1);
+        var callbackThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var store = spy(new InMemoryKindeAgentStore());
+        var http = mockClient(requests, false, request -> {
+            if (request.uri().getPath().endsWith("/token")) {
+                callbackThread.set(Thread.currentThread());
+                started.countDown();
+                if (!release.await(5, TimeUnit.SECONDS)) {
+                    throw new IOException("callback test timed out");
+                }
+            }
+            return null;
+        });
+        var owner = dcrClient(http, store);
+        var other = dcrClient(http, store);
+        var authorization = owner.beginAuthorization();
+        other.getStoredToken();
+        doAnswer(invocation -> {
+            if (started.getCount() == 0 && Thread.currentThread() != callbackThread.get()) {
+                disconnectStarted.countDown();
+            }
+            return invocation.callRealMethod();
+        }).when(store).withRefreshLock(org.mockito.ArgumentMatchers.eq(ISSUER),
+                org.mockito.ArgumentMatchers.eq(RESOURCE), any());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var callback = executor.submit(() -> owner.completeAuthorization("code", authorization.state()));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            var disconnect = executor.submit(() -> { other.disconnect(); return null; });
+            assertTrue(disconnectStarted.await(5, TimeUnit.SECONDS));
+            release.countDown();
+            callback.get(5, TimeUnit.SECONDS);
+            disconnect.get(5, TimeUnit.SECONDS);
+            assertNull(store.getToken(ISSUER, RESOURCE));
+            assertTrue(requests.stream().anyMatch(request -> request.uri().getPath().endsWith("/revoke")));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void disconnectPreventsAnInFlightDcrRegistrationFromBeingPersisted() throws Exception {
         var requests = java.util.Collections.synchronizedList(new ArrayList<HttpRequest>());
         var registerStarted = new java.util.concurrent.CountDownLatch(1);
@@ -300,7 +366,7 @@ class KindeAgentClientTest {
 
         assertThrows(IOException.class, client::disconnect);
         assertNull(client.getStoredToken());
-        client.disconnect();
+        client.retryPendingRevocations();
         client.disconnect();
         assertEquals(2, requests.stream().filter(r -> r.uri().getPath().endsWith("/revoke")).count());
     }
@@ -319,8 +385,37 @@ class KindeAgentClientTest {
 
         assertThrows(IOException.class, client::disconnect);
         assertNull(client.getStoredToken());
-        assertThrows(IOException.class, client::disconnect);
+        assertThrows(IOException.class, client::retryPendingRevocations);
         assertEquals(0, requests.stream().filter(r -> r.uri().getPath().endsWith("/revoke")).count());
+    }
+
+    @Test
+    void retryingRevocationDoesNotDisconnectOrInvalidateNewAuthorization() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        var store = new InMemoryKindeAgentStore();
+        var client = authorizedClient(mockClient(requests, false, request -> {
+            if (request.uri().getPath().endsWith("/revoke")
+                    && requests.stream().filter(r -> r.uri().getPath().endsWith("/revoke")).count() <= 2) {
+                return response(503, "{}");
+            }
+            if (request.uri().getPath().endsWith("/token") && body(request).contains("code=new-code")) {
+                return response(200, "{\"access_token\":\"new-access\",\"refresh_token\":\"new-refresh\","
+                        + "\"expires_in\":3600}");
+            }
+            return null;
+        }), store);
+        assertThrows(IOException.class, client::disconnect);
+        var fresh = client.beginAuthorization();
+        client.completeAuthorization("new-code", fresh.state());
+        var pending = client.beginAuthorization();
+
+        assertThrows(IOException.class, client::retryPendingRevocations);
+        assertEquals("new-access", store.getToken(ISSUER, RESOURCE).accessToken());
+        client.retryPendingRevocations();
+        assertEquals("new-access", store.getToken(ISSUER, RESOURCE).accessToken());
+        client.completeAuthorization("new-code", pending.state());
+        assertEquals("new-access", store.getToken(ISSUER, RESOURCE).accessToken());
+        assertEquals(3, requests.stream().filter(r -> r.uri().getPath().endsWith("/revoke")).count());
     }
 
     @Test

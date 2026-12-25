@@ -9,11 +9,23 @@ public interface KindeAgentStore {
     }
 
     /**
-     * Serializes refresh and disconnect operations for the same issuer and resource.
+     * Serializes refresh, callback publication, and disconnect operations for the same issuer and resource.
      * Stores shared by multiple processes or instances must use a distributed lock.
      */
     KindeAgentToken withRefreshLock(String issuer, String resourceUrl, RefreshOperation operation)
             throws IOException, InterruptedException;
+
+    /**
+     * Returns the shared disconnect generation for a credential slot, initially zero.
+     * Reads must be atomic and visible across every instance sharing the store.
+     */
+    long getDisconnectGeneration(String issuer, String resourceUrl);
+
+    /**
+     * Advances the slot's shared generation. Called under {@link #withRefreshLock}; generations
+     * must not be reset when a token or registration is deleted.
+     */
+    void advanceDisconnectGeneration(String issuer, String resourceUrl);
 
     KindeAgentRegistration getRegistration(String issuer, String redirectUri);
 
