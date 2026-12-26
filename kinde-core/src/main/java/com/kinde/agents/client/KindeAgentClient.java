@@ -145,7 +145,7 @@ public final class KindeAgentClient {
         return store.withRefreshLock(pending.authorizationServer().issuer(), options.getResourceUrl(), () -> {
             if (pending.disconnectGeneration() != store.getDisconnectGeneration(
                     pending.authorizationServer().issuer(), options.getResourceUrl())) {
-                throw new IllegalStateException("Pending authorization was invalidated by disconnect");
+                throw new IllegalArgumentException("Pending authorization was invalidated by disconnect");
             }
             return exchangeAuthorization(code, pending);
         });
@@ -331,6 +331,23 @@ public final class KindeAgentClient {
         pendingAuthorizations.clear();
         String issuer = tokenIssuer();
         String resourceUrl = options.getResourceUrl();
+        if (forget) {
+            store.withRegistrationLock(issuer, options.getRedirectUri(), () -> {
+                KindeAgentRegistration registration = store.getRegistration(issuer, options.getRedirectUri());
+                store.advanceRegistrationGeneration(issuer, options.getRedirectUri());
+                disconnectToken(issuer, resourceUrl);
+                if (registration != null) {
+                    store.deleteRegistrationIfUnchanged(issuer, options.getRedirectUri(), registration);
+                }
+                return null;
+            });
+        } else {
+            disconnectToken(issuer, resourceUrl);
+        }
+        retryPendingRevocations();
+    }
+
+    private void disconnectToken(String issuer, String resourceUrl) throws IOException, InterruptedException {
         store.withRefreshLock(issuer, resourceUrl, () -> {
             store.advanceDisconnectGeneration(issuer, resourceUrl);
             KindeAgentToken token = store.getToken(issuer, resourceUrl);
@@ -342,10 +359,6 @@ public final class KindeAgentClient {
             }
             return token;
         });
-        if (forget) {
-            store.deleteRegistration(issuer, options.getRedirectUri());
-        }
-        retryPendingRevocations();
     }
 
     /** Retries revocations retained by this instance without changing the current connection. */
@@ -405,13 +418,14 @@ public final class KindeAgentClient {
     }
 
     private KindeAgentToken refresh(String issuer, KindeAgentToken current) throws IOException, InterruptedException {
-        return store.withRefreshLock(issuer, options.getResourceUrl(), () -> {
-            KindeAgentToken stored = store.getToken(issuer, options.getResourceUrl());
-            if (!current.equals(stored)) {
-                return tokenAfterConcurrentRefresh(issuer);
-            }
-            return refreshStoredToken(issuer, current);
-        });
+        return store.withRegistrationLock(issuer, options.getRedirectUri(), () ->
+                store.withRefreshLock(issuer, options.getResourceUrl(), () -> {
+                    KindeAgentToken stored = store.getToken(issuer, options.getResourceUrl());
+                    if (!current.equals(stored)) {
+                        return tokenAfterConcurrentRefresh(issuer);
+                    }
+                    return refreshStoredToken(issuer, current);
+                }));
     }
 
     private KindeAgentToken refreshStoredToken(String issuer, KindeAgentToken current)
@@ -657,15 +671,33 @@ public final class KindeAgentClient {
         if (registrationEndpoint == null) {
             throw new IOException("Authorization server supports neither CIMD nor dynamic registration; configure clientId");
         }
-        KindeAgentRegistration registration = store.getRegistration(
-                authorizationServer.issuer(), options.getRedirectUri());
+        String issuer = authorizationServer.issuer();
+        String redirectUri = options.getRedirectUri();
+        RegistrationSnapshot snapshot = store.withRegistrationLock(issuer, redirectUri, () ->
+                new RegistrationSnapshot(store.getRegistration(issuer, redirectUri),
+                        store.getRegistrationGeneration(issuer, redirectUri)));
+        KindeAgentRegistration registration = snapshot.registration();
         if (registration == null || registration.expiresSoon()) {
             registration = register(authorizationServer);
+            KindeAgentRegistration created = registration;
             synchronized (this) {
                 if (generation != pendingAuthorizationGeneration) {
                     throw new IllegalStateException("Pending authorization was invalidated by disconnect");
                 }
-                store.saveRegistration(authorizationServer.issuer(), options.getRedirectUri(), registration);
+                registration = store.withRegistrationLock(issuer, redirectUri, () -> {
+                    if (snapshot.generation() != store.getRegistrationGeneration(issuer, redirectUri)) {
+                        throw new IllegalStateException("Pending authorization was invalidated by disconnect");
+                    }
+                    KindeAgentRegistration current = store.getRegistration(issuer, redirectUri);
+                    if (!Objects.equals(current, snapshot.registration())) {
+                        if (current == null || current.expiresSoon()) {
+                            throw new IllegalStateException("Dynamic client registration changed; begin authorization again");
+                        }
+                        return current;
+                    }
+                    store.saveRegistration(issuer, redirectUri, created);
+                    return created;
+                });
             }
         }
         return new ClientIdentity(
@@ -996,6 +1028,9 @@ public final class KindeAgentClient {
     }
 
     private record ClientIdentity(String clientId, String clientSecret, String authMethod) {
+    }
+
+    private record RegistrationSnapshot(KindeAgentRegistration registration, long generation) {
     }
 
     private record PendingAuthorization(

@@ -9,7 +9,9 @@ public final class InMemoryKindeAgentStore implements KindeAgentStore {
     private final ConcurrentMap<String, KindeAgentRegistration> registrations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, KindeAgentToken> tokens = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Long> disconnectGenerations = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> registrationGenerations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, LockEntry> refreshLocks = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, LockEntry> registrationLocks = new ConcurrentHashMap<>();
 
     private static final class LockEntry {
         private final ReentrantLock lock = new ReentrantLock();
@@ -29,8 +31,28 @@ public final class InMemoryKindeAgentStore implements KindeAgentStore {
     @Override
     public KindeAgentToken withRefreshLock(String issuer, String resourceUrl, RefreshOperation operation)
             throws IOException, InterruptedException {
-        String key = issuer + "\n" + resourceUrl;
-        LockEntry entry = refreshLocks.compute(key, (ignored, current) -> {
+        return withLock(refreshLocks, issuer + "\n" + resourceUrl, operation::run);
+    }
+
+    @Override
+    public <T> T withRegistrationLock(String issuer, String redirectUri, RegistrationOperation<T> operation)
+            throws IOException, InterruptedException {
+        return withLock(registrationLocks, issuer + "\n" + redirectUri, operation);
+    }
+
+    @Override
+    public long getRegistrationGeneration(String issuer, String redirectUri) {
+        return registrationGenerations.getOrDefault(issuer + "\n" + redirectUri, 0L);
+    }
+
+    @Override
+    public void advanceRegistrationGeneration(String issuer, String redirectUri) {
+        registrationGenerations.merge(issuer + "\n" + redirectUri, 1L, Math::addExact);
+    }
+
+    private static <T> T withLock(ConcurrentMap<String, LockEntry> locks, String key,
+            RegistrationOperation<T> operation) throws IOException, InterruptedException {
+        LockEntry entry = locks.compute(key, (ignored, current) -> {
             LockEntry result = current == null ? new LockEntry() : current;
             result.users++;
             return result;
@@ -43,7 +65,7 @@ public final class InMemoryKindeAgentStore implements KindeAgentStore {
                 entry.lock.unlock();
             }
         } finally {
-            refreshLocks.compute(key, (ignored, current) -> --current.users == 0 ? null : current);
+            locks.compute(key, (ignored, current) -> --current.users == 0 ? null : current);
         }
     }
 

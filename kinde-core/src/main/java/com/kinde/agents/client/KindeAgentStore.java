@@ -8,6 +8,11 @@ public interface KindeAgentStore {
         KindeAgentToken run() throws IOException, InterruptedException;
     }
 
+    @FunctionalInterface
+    interface RegistrationOperation<T> {
+        T run() throws IOException, InterruptedException;
+    }
+
     /**
      * Serializes refresh, callback publication, and disconnect operations for the same issuer and resource.
      * Stores shared by multiple processes or instances must use a distributed lock.
@@ -26,6 +31,20 @@ public interface KindeAgentStore {
      * must not be reset when a token or registration is deleted.
      */
     void advanceDisconnectGeneration(String issuer, String resourceUrl);
+
+    /**
+     * Serializes registration lifecycle operations for the same issuer and redirect URI.
+     * Shared stores must use a distributed lock, independent of the resource-scoped refresh lock.
+     * When both locks are needed, acquire this lock first.
+     */
+    <T> T withRegistrationLock(String issuer, String redirectUri, RegistrationOperation<T> operation)
+            throws IOException, InterruptedException;
+
+    /** Returns the registration forget generation, initially zero; call under the registration lock. */
+    long getRegistrationGeneration(String issuer, String redirectUri);
+
+    /** Advances the shared registration generation under the registration lock; never reset it on deletion. */
+    void advanceRegistrationGeneration(String issuer, String redirectUri);
 
     KindeAgentRegistration getRegistration(String issuer, String redirectUri);
 

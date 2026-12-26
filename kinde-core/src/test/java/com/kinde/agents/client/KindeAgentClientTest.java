@@ -177,7 +177,7 @@ class KindeAgentClientTest {
 
         other.disconnect();
 
-        assertThrows(IllegalStateException.class,
+        assertThrows(IllegalArgumentException.class,
                 () -> owner.completeAuthorization("late-code", authorization.state()));
         assertNull(store.getToken(ISSUER, RESOURCE));
         assertFalse(requests.stream().anyMatch(request -> request.uri().getPath().endsWith("/token")));
@@ -264,6 +264,127 @@ class KindeAgentClientTest {
             assertNull(store.getRegistration(ISSUER, "http://127.0.0.1:53682/callback"));
         } finally {
             releaseRegistration.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void forgettingRegistrationFencesInFlightRegistrationForAnotherResource() throws Exception {
+        String otherResource = "https://api.example.com/other";
+        String redirect = "http://127.0.0.1:53682/callback";
+        var requests = java.util.Collections.synchronizedList(new ArrayList<HttpRequest>());
+        var registerStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseRegistration = new java.util.concurrent.CountDownLatch(1);
+        var registrations = new java.util.concurrent.atomic.AtomicInteger();
+        var store = new InMemoryKindeAgentStore();
+        var http = mockClient(requests, false, request -> {
+            if (request.uri().getPath().equals("/.well-known/oauth-protected-resource/other")) {
+                return response(200, "{\"resource\":\"" + otherResource
+                        + "\",\"authorization_servers\":[\"" + ISSUER + "\"]}");
+            }
+            if (request.uri().getPath().endsWith("/register")) {
+                if (registrations.incrementAndGet() == 1) {
+                    registerStarted.countDown();
+                    if (!releaseRegistration.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("registration test timed out");
+                    }
+                    return response(201, "{\"client_id\":\"old-client\"}");
+                }
+                return response(201, "{\"client_id\":\"new-client\"}");
+            }
+            return null;
+        });
+        var owner = dcrClient(http, store);
+        var other = new KindeAgentClient(KindeAgentClientOptions.builder()
+                .resourceUrl(otherResource).redirectUri(redirect).build(), http, store);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var oldAuthorization = executor.submit(() -> owner.beginAuthorization());
+            assertTrue(registerStarted.await(5, TimeUnit.SECONDS));
+            other.disconnect(true);
+            var fresh = other.beginAuthorization();
+            assertTrue(fresh.authorizationUrl().contains("client_id=new-client"));
+            releaseRegistration.countDown();
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> oldAuthorization.get(5, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof IllegalStateException);
+            assertEquals("new-client", store.getRegistration(ISSUER, redirect).clientId());
+        } finally {
+            releaseRegistration.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void disconnectForgetsOnlyTheRegistrationItObserved() throws Exception {
+        String redirect = "http://127.0.0.1:53682/callback";
+        var store = spy(new InMemoryKindeAgentStore());
+        var client = authorizedClient(mockClient(new ArrayList<>(), false), store);
+        var previous = store.getRegistration(ISSUER, redirect);
+        var replacement = new KindeAgentRegistration("new-client", "new-secret", "client_secret_basic", 0);
+        doAnswer(invocation -> {
+            store.saveRegistration(ISSUER, redirect, replacement);
+            return invocation.callRealMethod();
+        }).when(store).deleteRegistrationIfUnchanged(ISSUER, redirect, previous);
+
+        client.disconnect(true);
+
+        assertEquals(replacement, store.getRegistration(ISSUER, redirect));
+    }
+
+    @Test
+    void forgetWaitsForRegistrationRenewalOnAnotherResource() throws Exception {
+        String otherResource = "https://api.example.com/other";
+        String redirect = "http://127.0.0.1:53682/callback";
+        var requests = java.util.Collections.synchronizedList(new ArrayList<HttpRequest>());
+        var renewalStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseRenewal = new java.util.concurrent.CountDownLatch(1);
+        var forgetStarted = new java.util.concurrent.CountDownLatch(1);
+        var renewalThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var registrationCount = new java.util.concurrent.atomic.AtomicInteger();
+        var store = spy(new InMemoryKindeAgentStore());
+        var http = mockClient(requests, false, request -> {
+            if (request.uri().getPath().equals("/.well-known/oauth-protected-resource/other")) {
+                return response(200, "{\"resource\":\"" + otherResource
+                        + "\",\"authorization_servers\":[\"" + ISSUER + "\"]}");
+            }
+            if (isRefresh(request)) {
+                return response(401, "{\"error\":\"invalid_client\"}");
+            }
+            if (request.uri().getPath().endsWith("/register") && registrationCount.incrementAndGet() == 2) {
+                renewalThread.set(Thread.currentThread());
+                renewalStarted.countDown();
+                if (!releaseRenewal.await(5, TimeUnit.SECONDS)) {
+                    throw new IOException("renewal test timed out");
+                }
+            }
+            return null;
+        });
+        var owner = authorizedClient(http, store);
+        var other = new KindeAgentClient(KindeAgentClientOptions.builder()
+                .resourceUrl(otherResource).redirectUri(redirect).build(), http, store);
+        other.getStoredToken();
+        doAnswer(invocation -> {
+            if (renewalStarted.getCount() == 0 && Thread.currentThread() != renewalThread.get()) {
+                forgetStarted.countDown();
+            }
+            return invocation.callRealMethod();
+        }).when(store).withRegistrationLock(org.mockito.ArgumentMatchers.eq(ISSUER),
+                org.mockito.ArgumentMatchers.eq(redirect), any());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var renewal = executor.submit(owner::refresh);
+            assertTrue(renewalStarted.await(5, TimeUnit.SECONDS));
+            var forget = executor.submit(() -> { other.disconnect(true); return null; });
+            assertTrue(forgetStarted.await(5, TimeUnit.SECONDS));
+            releaseRenewal.countDown();
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> renewal.get(5, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof KindeAgentAuthorizationRequiredException);
+            forget.get(5, TimeUnit.SECONDS);
+            assertNull(store.getRegistration(ISSUER, redirect));
+        } finally {
+            releaseRenewal.countDown();
             executor.shutdownNow();
         }
     }

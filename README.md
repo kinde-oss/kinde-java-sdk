@@ -181,6 +181,9 @@ development and tests. Implement `withRefreshLock` per issuer and resource; stor
 across processes or instances must use a distributed lock. Disconnect generations must
 also be shared and persistent for each issuer and resource, including when no token exists.
 Custom stores must implement `getDisconnectGeneration` and `advanceDisconnectGeneration`.
+They must also coordinate `withRegistrationLock` and persistent registration generations
+per issuer and redirect URI across instances. When both locks are needed, acquire the
+registration lock before the refresh lock.
 
 Pending OAuth state and PKCE verifiers are held by the `KindeAgentClient` instance, not in
 `KindeAgentStore`. In a multi-instance deployment, ensure the callback is routed to the
