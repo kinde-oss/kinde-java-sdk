@@ -1,6 +1,9 @@
 com.kinde.spring.KindeSdkClientAutoConfig
 com.kinde.spring.KindeOAuth2AutoConfig
 com.kinde.spring.KindeOAuth2ResourceServerAutoConfig
+com.kinde.spring.KindeAgentAuthAutoConfig
+com.kinde.spring.KindeClientMetadataAutoConfig
+com.kinde.spring.KindeAgentClientAutoConfig
 com.kinde.spring.ReactiveKindeOAuth2AutoConfig
 com.kinde.spring.ReactiveKindeOAuth2ResourceServerAutoConfig
 com.kinde.spring.ReactiveKindeOAuth2ResourceServerHttpServerAutoConfig
